@@ -245,12 +245,14 @@ const Core = (() => {
   // ---- document finder ----
   // Grey closing (max then min): wipes text, table rules and thin joints so only large areas keep their edges
   function closing(src, w, h, r) {
-    const pass = (a, max) => {
-      const t = new Float32Array(w * h), o = new Float32Array(w * h), f = max ? Math.max : Math.min;
-      for (let y = 0; y < h; y++) for (let x = 0, i = y * w; x < w; x++, i++) { let v = a[i]; const lo = Math.max(0, x - r), hi = Math.min(w - 1, x + r); for (let k = lo, j = y * w + lo; k <= hi; k++, j++) v = f(v, a[j]); t[i] = v; }
-      for (let y = 0; y < h; y++) { const lo = Math.max(0, y - r), hi = Math.min(h - 1, y + r); for (let x = 0; x < w; x++) { let v = t[y * w + x]; for (let k = lo; k <= hi; k++) v = f(v, t[k * w + x]); o[y * w + x] = v; } }
-      return o;
+    // running max/min in constant time per pixel (van Herk)
+    const K = 2 * r + 1, line = (a, o, p, st, n, max, g, b) => {
+      const m = n + 2 * r, none = max ? -1e9 : 1e9, at = i => { const t = i - r; return t < 0 || t >= n ? none : a[p + t * st]; };
+      if (max) { for (let i = 0; i < m; i++) { const v = at(i); g[i] = i % K === 0 || g[i - 1] < v ? v : g[i - 1]; } for (let i = m - 1; i >= 0; i--) { const v = at(i); b[i] = i % K === K - 1 || i === m - 1 || b[i + 1] < v ? v : b[i + 1]; } for (let i = 0; i < n; i++) o[p + i * st] = g[i + 2 * r] > b[i] ? g[i + 2 * r] : b[i]; }
+      else { for (let i = 0; i < m; i++) { const v = at(i); g[i] = i % K === 0 || g[i - 1] > v ? v : g[i - 1]; } for (let i = m - 1; i >= 0; i--) { const v = at(i); b[i] = i % K === K - 1 || i === m - 1 || b[i + 1] > v ? v : b[i + 1]; } for (let i = 0; i < n; i++) o[p + i * st] = g[i + 2 * r] < b[i] ? g[i + 2 * r] : b[i]; }
     };
+    const g = new Float32Array(Math.max(w, h) + 2 * r), b = new Float32Array(Math.max(w, h) + 2 * r);
+    const pass = (a, max) => { const t = new Float32Array(w * h), o = new Float32Array(w * h); for (let y = 0; y < h; y++) line(a, t, y * w, 1, w, max, g, b); for (let x = 0; x < w; x++) line(t, o, x, w, h, max, g, b); return o; };
     return pass(pass(src, true), false);
   }
   // Colour gradient: per pixel, the strongest channel wins
@@ -449,62 +451,89 @@ const Core = (() => {
     }
     return out;
   }
-  // Even out lighting: divide by estimated paper colour
-  function normalize(d, w, h) {
-    const bs = Math.max(6, Math.round(Math.max(w, h) / 40)), gw = Math.ceil(w / bs), gh = Math.ceil(h / bs);
-    const grid = [0, 1, 2].map(() => new Float32Array(gw * gh));
-    for (let gy = 0; gy < gh; gy++) for (let gx = 0; gx < gw; gx++) {
-      const hs = [new Uint32Array(64), new Uint32Array(64), new Uint32Array(64)]; let n = 0;
-      for (let y = gy * bs; y < Math.min(h, gy * bs + bs); y += 2) for (let x = gx * bs; x < Math.min(w, gx * bs + bs); x += 2) {
-        const i = (y * w + x) * 4; n++;
-        for (let c = 0; c < 3; c++) hs[c][d[i + c] >> 2]++;
-      }
-      for (let c = 0; c < 3; c++) {
-        let acc = 0, v = 63; const t = n * 0.1;
-        for (; v > 0; v--) { acc += hs[c][v]; if (acc >= t) break; }
-        grid[c][gy * gw + gx] = v * 4 + 2;
-      }
+  // ---- colour modes ----
+  // Principle: never push paper to white by force (that wipes pale print). Measure how dark ink really is in each
+  // part of the page and deepen it; paper turns white because the lighting has been divided out.
+  function shrink(d, w, h, k) { // area average, 3 float channels
+    const W = Math.ceil(w / k), H = Math.ceil(h / k), o = [0, 1, 2].map(() => new Float32Array(W * H)), n = new Float32Array(W * H);
+    for (let y = 0; y < h; y++) { const Y = (y / k | 0) * W; for (let x = 0; x < w; x++) { const i = (y * w + x) * 4, j = Y + (x / k | 0); o[0][j] += d[i]; o[1][j] += d[i + 1]; o[2][j] += d[i + 2]; n[j]++; } }
+    for (const c of o) for (let j = 0; j < n.length; j++) c[j] /= n[j];
+    return { c: o, W, H };
+  }
+  // Light falling on the paper, per pixel of a small copy: closing removes ink, then large dark or coloured
+  // patches (letterheads, photos) are recognised and bridged so that they keep their colour
+  function lighting(d, w, h) {
+    const k = Math.max(1, Math.round(Math.max(w, h) / 520)), { c, W, H } = shrink(d, w, h, k), N = W * H, r = Math.max(4, Math.round(Math.max(W, H) / 75));
+    const B = c.map(a => closing(boxBlur(a, W, H, 1), W, H, r)), L = new Float32Array(N); for (let i = 0; i < N; i++) L[i] = 0.3 * B[0][i] + 0.59 * B[1][i] + 0.11 * B[2][i];
+    const med = a => { const v = Float32Array.from(a).sort(); return v[v.length >> 1]; }, hi = percentile(L, 0.6), bright = [[], [], []];
+    for (let i = 0; i < N; i += 3) if (L[i] > hi * 0.75) for (let q = 0; q < 3; q++) bright[q].push(B[q][i] / L[i]);
+    const tone = bright.map(b => b.length ? med(b) : 1);
+    // level of the surrounding paper, on a coarse grid
+    const s = 8, gw = Math.ceil(W / s), gh = Math.ceil(H / s), g = new Float32Array(gw * gh); for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { const j = (y / s | 0) * gw + (x / s | 0); if (L[y * W + x] > g[j]) g[j] = L[y * W + x]; }
+    const pass = 5, m1 = new Float32Array(gw * gh); for (let y = 0; y < gh; y++) for (let x = 0; x < gw; x++) { let v = 0; for (let j = Math.max(0, y - pass); j <= Math.min(gh - 1, y + pass); j++) for (let i = Math.max(0, x - pass); i <= Math.min(gw - 1, x + pass); i++) v = Math.max(v, g[j * gw + i]); m1[y * gw + x] = v; }
+    const odd = hi < 235 ? 0.13 : hi > 250 ? 0.32 : 0.13 + (hi - 235) / 15 * 0.19; // burnt-out pages lose their true tint, so judge colour less strictly
+    const ref = boxBlur(m1, gw, gh, 2), bad = new Float32Array(N);
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { const i = y * W + x, l = Math.max(1, L[i]); let dc = 0; for (let q = 0; q < 3; q++) dc = Math.max(dc, Math.abs(B[q][i] / l - tone[q])); if (l < ref[(y / s | 0) * gw + (x / s | 0)] * 0.33 || dc > odd) bad[i] = 1; }
+    const near = morph(Uint8Array.from(bad), W, H, 2, true), good = new Float32Array(N); for (let i = 0; i < N; i++) good[i] = near[i] ? 0 : 1;
+    if (near.some(v => v)) { // fill from the paper around, wider and wider
+      const cur = B.map((b, q) => b.map((v, i) => v * good[i])); let wt = good.slice(), F = cur, left = true;
+      for (let rr = 6; rr <= 200 && left; rr *= 2) { const nw = boxBlur(boxBlur(good, W, H, rr), W, H, rr), nf = cur.map(a => boxBlur(boxBlur(a, W, H, rr), W, H, rr)); left = false; for (let i = 0; i < N; i++) if (near[i]) { if (nw[i] > 0.04) { for (let q = 0; q < 3; q++) B[q][i] = nf[q][i] / nw[i]; near[i] = 0; } else left = true; } }
+      if (left) for (let i = 0; i < N; i++) if (near[i]) for (let q = 0; q < 3; q++) B[q][i] = hi * tone[q];
     }
-    const bg = grid.map(gr => {
-      let m = new Float32Array(gw * gh);
-      for (let y = 0; y < gh; y++) for (let x = 0; x < gw; x++) {
-        let v = 0;
-        for (let j = -1; j <= 1; j++) for (let i = -1; i <= 1; i++) {
-          const xx = Math.min(gw - 1, Math.max(0, x + i)), yy = Math.min(gh - 1, Math.max(0, y + j));
-          v = Math.max(v, gr[yy * gw + xx]);
-        }
-        m[y * gw + x] = v;
-      }
-      m = boxBlur(boxBlur(m, gw, gh, 1), gw, gh, 1);
-      return m;
-    });
-    let lum = [];
-    for (let i = 0; i < gw * gh; i++) lum.push(0.3 * bg[0][i] + 0.59 * bg[1][i] + 0.11 * bg[2][i]);
-    lum.sort((a, b) => a - b);
-    const floor = Math.max(60, lum[Math.floor(lum.length * 0.5)] * 0.55);
-    const out = new Uint8ClampedArray(d.length), px = [0, 0, 0], LW = [0.3, 0.59, 0.11];
+    return { B: B.map(a => boxBlur(boxBlur(a, W, H, 2), W, H, 2)), W, H, k };
+  }
+  const lerp = (a, W, H, k, w) => { // returns a row reader for a small map
+    const X0 = new Int32Array(w), FX = new Float32Array(w); for (let x = 0; x < w; x++) { const u = Math.max(0, Math.min(W - 1.001, (x + 0.5) / k - 0.5)); X0[x] = u | 0; FX[x] = u - X0[x]; }
+    return (y, out) => { const v = Math.max(0, Math.min(H - 1.001, (y + 0.5) / k - 0.5)), y0 = v | 0, fy = v - y0, p = y0 * W, q = Math.min(H - 1, y0 + 1) * W; for (let x = 0; x < w; x++) { const i = X0[x], j = Math.min(W - 1, i + 1), t = a[p + i] + (a[p + j] - a[p + i]) * FX[x], b = a[q + i] + (a[q + j] - a[q + i]) * FX[x]; out[x] = t + (b - t) * fy; } };
+  };
+  function filter(d, w, h, mode, ink) {
+    if (mode === 'orig') return d;
+    const N = w * h, { B, W, H, k } = lighting(d, w, h), rd = B.map(b => lerp(b, W, H, k, w)), row = [0, 1, 2].map(() => new Float32Array(w));
+    const out = new Uint8ClampedArray(N * 4), push = Math.pow(2, (ink || 0) * 0.4);
+    if (mode === 'light') { // natural look: even light, paper almost white, tones kept
+      const lut = new Uint8ClampedArray(1101); for (let i = 0; i <= 1100; i++) { const v = i / 1000; lut[i] = 255 * Math.min(1, Math.pow(Math.min(1, v * 0.985), 1.12 * push)); }
+      for (let y = 0; y < h; y++) { for (let q = 0; q < 3; q++) rd[q](y, row[q]); for (let x = 0; x < w; x++) { const i = (y * w + x) * 4; for (let q = 0; q < 3; q++) out[i + q] = lut[Math.min(1100, d[i + q] / Math.max(12, row[q][x]) * 1000 | 0)]; out[i + 3] = 255; } }
+      trim(out, w, h); return out;
+    }
+    // ink depth per channel, 0 = paper
+    const D = [0, 1, 2].map(() => new Float32Array(N)), S = new Float32Array(N);
     for (let y = 0; y < h; y++) {
-      let gyf = (y + 0.5) / bs - 0.5; gyf = Math.max(0, Math.min(gh - 1, gyf));
-      const y0 = Math.floor(gyf), y1 = Math.min(gh - 1, y0 + 1), fy = gyf - y0;
-      for (let x = 0; x < w; x++) {
-        let gxf = (x + 0.5) / bs - 0.5; gxf = Math.max(0, Math.min(gw - 1, gxf));
-        const x0 = Math.floor(gxf), x1 = Math.min(gw - 1, x0 + 1), fx = gxf - x0;
-        const i = (y * w + x) * 4;
-        let mx = 0, mn = 9, lum = 0;
-        for (let c = 0; c < 3; c++) {
-          const G = bg[c];
-          const a = G[y0 * gw + x0] + (G[y0 * gw + x1] - G[y0 * gw + x0]) * fx;
-          const b = G[y1 * gw + x0] + (G[y1 * gw + x1] - G[y1 * gw + x0]) * fx;
-          const B = Math.max(floor, a + (b - a) * fy);
-          const v = Math.min(1, d[i + c] / B * 1.08);
-          px[c] = v; lum += v * LW[c]; if (v > mx) mx = v; if (v < mn) mn = v;
+      for (let q = 0; q < 3; q++) rd[q](y, row[q]);
+      for (let x = 0, i = y * w; x < w; x++, i++) { const a = 1 - d[i * 4] / Math.max(12, row[0][x]), b = 1 - d[i * 4 + 1] / Math.max(12, row[1][x]), c = 1 - d[i * 4 + 2] / Math.max(12, row[2][x]); D[0][i] = a; D[1][i] = b; D[2][i] = c; S[i] = 0.5 * (0.3 * a + 0.59 * b + 0.11 * c) + 0.5 * Math.max(a, b, c); }
+    }
+    // camera noise, from paper pixels
+    const hs = new Uint32Array(400); let cnt = 0; for (let y = 2; y < h - 2; y += 3) for (let x = 2; x < w - 2; x += 3) { const i = y * w + x; if (S[i] < 0.12 && S[i - 2] < 0.12 && S[i + 2] < 0.12) { hs[Math.min(399, Math.abs(S[i] - 0.5 * (S[i - 2] + S[i + 2])) * 2000 | 0)]++; cnt++; } }
+    let acc = 0, nz = 0; for (; nz < 399; nz++) { acc += hs[nz]; if (acc * 2 >= cnt) break; } const sig = Math.max(0.004, nz / 2000 * 1.21);
+    // crisper strokes, or a light smoothing when the picture is grainy
+    const sharp = sig < 0.012 ? 0.9 : sig < 0.022 ? 0.6 : sig < 0.035 ? 0.2 : -0.6, rad = Math.max(1, Math.round(Math.max(w, h) / 1500)), bl = boxBlur(S, w, h, rad);
+    for (let i = 0; i < N; i++) { const e = sharp * (S[i] - bl[i]); S[i] += e; D[0][i] += e; D[1][i] += e; D[2][i] += e; }
+    // broad patches (highlighter, table headers, pictures) as opposed to strokes: opening at small scale
+    const sm = new Float32Array(W * H), sn = new Float32Array(W * H); for (let y = 0; y < h; y++) { const Y = (y / k | 0) * W; for (let x = 0, i = y * w; x < w; x++, i++) { const j = Y + (x / k | 0); sm[j] += S[i]; sn[j]++; } }
+    for (let j = 0; j < sm.length; j++) sm[j] = -Math.max(0, sm[j] / sn[j]);
+    const fill = boxBlur(closing(sm, W, H, Math.max(3, Math.round(Math.max(W, H) / 110))), W, H, 1); for (let j = 0; j < fill.length; j++) fill[j] = -fill[j];
+    const rf = lerp(fill, W, H, k, w), P = new Float32Array(w);
+    // how dark is ink around here? 96th percentile of ink pixels per cell, spread to neighbouring cells
+    const cs = Math.max(12, Math.round(Math.max(w, h) / 36)), cw = Math.ceil(w / cs), ch = Math.ceil(h / cs), th = Math.max(0.09, 4.5 * sig), dep = new Float32Array(cw * ch), wt = new Float32Array(cw * ch), hh = new Uint32Array(64);
+    for (let cy = 0; cy < ch; cy++) for (let cx = 0; cx < cw; cx++) {
+      hh.fill(0); let n = 0, t = 0; for (let y = cy * cs; y < Math.min(h, cy * cs + cs); y++) for (let x = cx * cs; x < Math.min(w, cx * cs + cs); x++) { t++; const v = S[y * w + x]; if (v > th && bl[y * w + x] > th * 0.4 && fill[Math.min(H - 1, y / k | 0) * W + Math.min(W - 1, x / k | 0)] < v * 0.5) { n++; hh[Math.min(63, v * 64 | 0)]++; } }
+      if (n < t * 0.012) continue; let m = 0, b = 63; for (; b > 0; b--) { m += hh[b]; if (m >= n * 0.12) break; } const f = Math.min(1, n / t / 0.05); dep[cy * cw + cx] = (b + 0.5) / 64 * f; wt[cy * cw + cx] = f;
+    }
+    let sd = 0, sw = 0; for (let i = 0; i < dep.length; i++) { sd += dep[i]; sw += wt[i]; } const page = sw ? sd / sw : 0.8, bd = boxBlur(boxBlur(dep, cw, ch, 1), cw, ch, 1), bw = boxBlur(boxBlur(wt, cw, ch, 1), cw, ch, 1);
+    const gain = new Float32Array(cw * ch); for (let i = 0; i < gain.length; i++) gain[i] = Math.max(1, Math.min(4.2, 0.95 / Math.max(0.12, 7 * sig, (bd[i] + 0.12 * page) / (bw[i] + 0.12)))) * push;
+    const rg = lerp(gain, cw, ch, cs, w), G = new Float32Array(w), tau = Math.min(0.17, Math.max(0.045, 3.2 * sig)) / Math.max(0.7, Math.min(1.4, push)), tb = Math.max(0.02, 2.4 * sig);
+    for (let y = 0; y < h; y++) {
+      rg(y, G); rf(y, P);
+      for (let x = 0, i = y * w; x < w; x++, i++) {
+        const o = i * 4, s = S[i], p = Math.max(0, P[x]); out[o + 3] = 255; if (s <= 0) { out[o] = out[o + 1] = out[o + 2] = mode === 'bw' ? 255 : 253; continue; }
+        const m0 = bl[i], calm = (s < tau ? s / tau : 1) * (m0 < tb ? Math.max(0, m0 / tb) ** 2 : 1); // grain and show-through fade out smoothly
+        if (mode === 'bw') { // on a pale patch, judge ink against the patch; a dark patch stays solid
+          const t = p <= 0.45 ? 1 : p >= 0.65 ? 0 : (0.65 - p) / 0.2, q = t * (s - p) / (1 - p) + (1 - t) * s;
+          const v = (1 - q * calm * G[x] - 0.41) / 0.3; out[o] = out[o + 1] = out[o + 2] = 255 * (v < 0 ? 0 : v > 1 ? 1 : v); continue;
         }
-        // near-white and nearly colourless = paper: push it to pure white
-        let k = lum <= 0.78 ? 0 : lum >= 0.92 ? 1 : (lum - 0.78) / 0.14;
-        const sat = mx - mn; k *= sat <= 0.07 ? 1 : sat >= 0.15 ? 0 : (0.15 - sat) / 0.08;
-        k = k * k * (3 - 2 * k);
-        for (let c = 0; c < 3; c++) { const v = Math.pow(px[c], 1.5); out[i + c] = 255 * (v + (1 - v) * k); }
-        out[i + 3] = 255;
+        const st = Math.max(0, 1 - p / s), f = (1 + (G[x] - 1) * st) * calm; // strokes are deepened, patches keep their own shade
+        let a = D[0][i] * f, b = D[1][i] * f, c = D[2][i] * f; const m = Math.max(a, b, c); if (m > 0.97) { const z = 0.97 / m; a *= z; b *= z; c *= z; }
+        a = 253 * (1 - a); b = 253 * (1 - b); c = 253 * (1 - c); if (mode === 'gray') a = b = c = 0.3 * a + 0.59 * b + 0.11 * c;
+        out[o] = a; out[o + 1] = b; out[o + 2] = c;
       }
     }
     trim(out, w, h);
@@ -564,32 +593,6 @@ const Core = (() => {
     }
     return o;
   }
-  function filter(d, w, h, mode) {
-    if (mode === 'orig') return d;
-    const n = normalize(d, w, h);
-    if (mode === 'color') return n;
-    const g = toGray(n, w, h);
-    const out = new Uint8ClampedArray(d.length);
-    if (mode === 'gray') {
-      for (let i = 0, j = 0; i < g.length; i++, j += 4) { out[j] = out[j + 1] = out[j + 2] = g[i]; out[j + 3] = 255; }
-      return out;
-    }
-    // bw: Bradley adaptive threshold
-    const S = Math.max(8, Math.round(Math.max(w, h) / 14)), r = S >> 1, T = 0.18;
-    const I = new Float64Array((w + 1) * (h + 1));
-    for (let y = 0; y < h; y++) { let s = 0; for (let x = 0; x < w; x++) { s += g[y * w + x]; I[(y + 1) * (w + 1) + x + 1] = I[y * (w + 1) + x + 1] + s; } }
-    for (let y = 0; y < h; y++) {
-      const ya = Math.max(0, y - r), yb = Math.min(h, y + r + 1);
-      for (let x = 0; x < w; x++) {
-        const xa = Math.max(0, x - r), xb = Math.min(w, x + r + 1);
-        const sum = I[yb * (w + 1) + xb] - I[ya * (w + 1) + xb] - I[yb * (w + 1) + xa] + I[ya * (w + 1) + xa];
-        const mean = sum / ((xb - xa) * (yb - ya)), v = g[y * w + x];
-        const o = (y * w + x) * 4;
-        out[o] = out[o + 1] = out[o + 2] = (v < mean * (1 - T) && v < 200) ? 0 : 255; out[o + 3] = 255;
-      }
-    }
-    return out;
-  }
   // Guess how many clockwise quarter-turns make the text upright. d: RGBA of the flattened page.
   function orient(d, w, h) {
     const s = Math.min(1, 900 / Math.max(w, h)), W = Math.max(8, Math.round(w * s)), H = Math.max(8, Math.round(h * s));
@@ -601,7 +604,7 @@ const Core = (() => {
     const bw = filter(sm, W, H, 'bw');
     // ink mask, ignoring a 4% margin where page edges and shadows live
     const mx = Math.round(W * 0.04), my = Math.round(H * 0.04);
-    const ink = (x, y) => x >= mx && y >= my && x < W - mx && y < H - my && bw[(y * W + x) * 4] === 0 ? 1 : 0;
+    const ink = (x, y) => x >= mx && y >= my && x < W - mx && y < H - my && bw[(y * W + x) * 4] < 110 ? 1 : 0;
     const wig = p => {
       // spread of the lightly smoothed profile: text lines make the profile across them swing between ink and gaps
       const n = p.length; if (n < 8) return 0;
@@ -717,17 +720,21 @@ const Core = (() => {
     process(m) {
       if (!S || S.id !== m.id) throw new Error('not loaded');
       let quad = m.quad, found = true;
-      if (m.det) { quad = detect(m.det.d, m.det.w, m.det.h); found = !!quad; quad = quad || m.quad || [[0, 0], [1, 0], [1, 1], [0, 1]]; }
+      if (m.det) { quad = detect(m.det.d, m.det.w, m.det.h) || m.hint; found = !!quad; quad = quad || m.quad || [[0, 0], [1, 0], [1, 1], [0, 1]]; }
       const f = flat(S.d, S.w, S.h, quad, m.cap, true);
       let out = null, rot = m.rot;
-      if (rot == null) { out = filter(f.d, f.w, f.h, 'color'); rot = orient(out, f.w, f.h); }
-      if (!out || m.filter !== 'color') out = filter(f.d, f.w, f.h, m.filter);
+      if (rot == null) rot = orient(f.d, f.w, f.h);
+      out = filter(f.d, f.w, f.h, m.filter, m.ink);
       return Object.assign({ quad, found, rot }, rotate(out, f.w, f.h, rot));
     },
     preview(m) {
       if (!S || S.id !== m.id) throw new Error('not loaded');
       const f = flat(S.sd, S.sw, S.sh, m.quad, m.cap);
-      return rotate(filter(f.d, f.w, f.h, m.filter), f.w, f.h, m.rot);
+      return rotate(filter(f.d, f.w, f.h, m.filter, m.ink), f.w, f.h, m.rot);
+    },
+    looks(m) { // small sample of every colour mode
+      if (!S || S.id !== m.id) throw new Error('not loaded');
+      const f = flat(S.sd, S.sw, S.sh, m.quad, m.cap); return { list: m.modes.map(k => rotate(filter(f.d.slice(), f.w, f.h, k, k === 'orig' ? 0 : m.ink), f.w, f.h, m.rot)) };
     }
   };
   return { detect, warp, outSize, filter, pdf, pack1, orient, rotate, jobs };

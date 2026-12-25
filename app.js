@@ -3,7 +3,7 @@
 const $ = s => document.querySelector(s), $$ = s => [...document.querySelectorAll(s)];
 const DET = 420, SMALL = 1100, MAXSRC = 3200, CAP = 2600;
 const FULL = () => [[0, 0], [1, 0], [1, 1], [0, 1]];
-const NAMES = { color: 'màu, nền trắng', gray: 'xám', bw: 'đen trắng', orig: 'ảnh gốc' };
+const NAMES = { color: 'tự động', light: 'làm sáng', gray: 'xám', bw: 'đen trắng', orig: 'ảnh gốc' }, MODES = Object.keys(NAMES);
 const iOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1), droid = /Android/.test(navigator.userAgent);
 const EMBED = !!window.claude; // running inside Claude: no camera, saving goes through Claude
 const ed = $('#ed'), res = $('#res'), loupe = $('#loupe'), poly = $('#poly'), shade = $('#shade'), strip = $('#strip');
@@ -11,7 +11,7 @@ const handles = $$('.h'), sides = $$('.s');
 const store = { get(k, d) { try { return localStorage.getItem('scan.' + k) || d; } catch (e) { return d; } }, set(k, v) { try { localStorage.setItem('scan.' + k, v); } catch (e) {} } };
 const pick = (k, list) => { const v = store.get(k, list[0]); return list.includes(v) ? v : list[0]; };
 const opt = { fmt: pick('fmt', ['pdf', 'jpg', 'png']), size: pick('psize', ['a4', 'fit']), q: pick('q', ['hi', 'lo']), range: 'all' };
-let filterDef = pick('filter', ['color', 'gray', 'bw', 'orig']);
+let filterDef = pick('filter', MODES), inkDef = 0;
 let pages = [], cur = -1, uid = 1, docName = '';
 
 // ---------- small helpers ----------
@@ -79,12 +79,12 @@ async function finish(p, r) {
   const t = fit(c, 240); p.thumb = t.toDataURL('image/jpeg', 0.75); drop(t); drop(c);
 }
 const detIn = c => { const t = fit(c, DET), d = px(t); drop(t); return { d: d.data, w: d.width, h: d.height }; };
-async function makePage(img, sample) {
+async function makePage(img, sample, hint) { // hint: corners seen in the live view, in case the still is harder to read
   const id = uid++, src = fit(img, MAXSRC); drop(img);
-  const p = { id, filter: filterDef, sample: !!sample, src: await toBlob(src, 'image/jpeg', 0.92), sw: src.width, sh: src.height };
+  const p = { id, filter: filterDef, ink: inkDef, sample: !!sample, src: await toBlob(src, 'image/jpeg', 0.92), sw: src.width, sh: src.height };
   const small = await load(id, src); drop(src);
   const det = detIn(small); drop(small);
-  const r = await run('process', { id, quad: null, det, filter: p.filter, rot: null, cap: CAP });
+  const r = await run('process', { id, quad: null, det, hint: hint && Math.abs(hint.ratio / (p.sw / p.sh) - 1) < 0.04 ? hint.quad : null, filter: p.filter, ink: p.ink, rot: null, cap: CAP });
   p.found = r.found; await finish(p, r);
   return p;
 }
@@ -92,7 +92,7 @@ async function rework(p, o) { // o: {quad, det, filter, rot}
   await need(p);
   let det = null;
   if (o.det) { const im = await decode(p.src), s = fit(im, SMALL); drop(im); det = detIn(s); drop(s); }
-  const r = await run('process', { id: p.id, quad: p.quad, det, filter: p.filter, rot: p.rot, cap: CAP });
+  const r = await run('process', { id: p.id, quad: p.quad, det, filter: p.filter, ink: p.ink || 0, rot: p.rot, cap: CAP });
   if (o.det) p.found = r.found;
   await finish(p, r); keep(p);
 }
@@ -138,9 +138,9 @@ function toast(msg, ms = 3500, label, fn) {
 function hush() { clearTimeout(tT); $('#toast').hidden = true; }
 
 // ---------- adding pages ----------
-async function addImage(get, label) {
+async function addImage(get, hint) {
   if (pages.some(p => p.sample)) { pages = pages.filter(p => !p.sample); cur = pages.length - 1; }
-  const p = await makePage(await get());
+  const p = await makePage(await get(), false, hint);
   pages.push(p); cur = pages.length - 1;
   await keep(p); keepOrder();
   return p;
@@ -171,21 +171,22 @@ function turn(c, r) {
   const o = r % 2 ? mk(c.height, c.width) : mk(c.width, c.height), x = o.getContext('2d');
   x.translate(o.width / 2, o.height / 2); x.rotate(r * Math.PI / 2); x.drawImage(c, -c.width / 2, -c.height / 2); drop(c); return o;
 }
-function tab(t) { $('#panes').dataset.tab = t; $$('#tabs button').forEach(b => b.setAttribute('aria-pressed', b.dataset.t === t)); }
+function tab(t) { $('#panes').dataset.tab = t; $$('#tabs button').forEach(b => b.setAttribute('aria-pressed', b.dataset.t === t)); if (t === 'res' && pages[cur]) looks(); }
 function show() {
   const has = pages.length > 0;
   document.body.classList.toggle('has', has);
   $('#empty').hidden = has; $('#work').hidden = $('#bar').hidden = $('#bNew').hidden = !has;
   if (!has) { cur = -1; edFor = 0; return; }
   cur = Math.max(0, Math.min(cur, pages.length - 1));
-  strips(); info(); place(); drawEd(); drawRes();
+  strips(); info(); place(); drawEd(); drawRes(); looks();
 }
 function info() {
   const p = pages[cur], h = $('#hint');
   h.textContent = p.found ? 'Chưa khớp mép giấy? Kéo thanh ở giữa cạnh để dời cả cạnh, kéo chấm tròn để chỉnh từng góc.' : 'Chưa thấy rõ mép giấy. Anh/chị kéo các thanh ở giữa cạnh và chấm tròn ở góc cho khớp tờ giấy.';
   h.classList.toggle('warn', !p.found);
   $$('.chip').forEach(c => c.setAttribute('aria-pressed', c.dataset.m === p.filter));
-  $('#bAll').hidden = !pages.some(o => o.filter !== p.filter);
+  $('#ink').value = p.ink || 0; $('#inkW').hidden = p.filter === 'orig';
+  $('#bAll').hidden = !pages.some(o => o.filter !== p.filter || (o.ink || 0) !== (p.ink || 0));
   $('#dims').textContent = `Trang ${cur + 1}/${pages.length}, ${NAMES[p.filter]}` + (p.sample ? '. Đây là ảnh mẫu, sẽ tự mất khi thêm ảnh thật.' : '');
 }
 async function drawEd() {
@@ -199,6 +200,18 @@ async function drawRes() {
   put(im); drop(im);
 }
 function put(im) { const s = Math.min(1, 1800 / Math.max(im.width, im.height)); res.width = Math.round(im.width * s); res.height = Math.round(im.height * s); const x = res.getContext('2d'); x.imageSmoothingQuality = 'high'; x.drawImage(im, 0, 0, res.width, res.height); }
+// little previews on the colour buttons
+let lookFor = '';
+async function looks() {
+  const p = pages[cur], key = [p.id, p.rot, p.ink || 0, p.quad.join()].join('|'); if (lookFor === key || (!$('#res').offsetParent && innerWidth <= 800)) return; lookFor = key;
+  try {
+    await queue(async () => {
+      if (lookFor !== key) return; await need(p);
+      const r = await run('looks', { id: p.id, quad: p.quad, rot: p.rot, ink: p.ink || 0, cap: 460, modes: MODES });
+      if (lookFor === key) $$('.chip').forEach((b, i) => { const c = canvasOf(r.list[i]), t = b.querySelector('canvas'); t.width = c.width; t.height = c.height; t.getContext('2d').drawImage(c, 0, 0); drop(c); });
+    });
+  } catch (e) { lookFor = ''; }
+}
 function place() {
   const p = pages[cur], q = view(p), W = p.rot % 2 ? p.sh || 3 : p.sw || 4, H = p.rot % 2 ? p.sw || 4 : p.sh || 3;
   handles.forEach((h, i) => { h.style.left = q[i][0] * 100 + '%'; h.style.top = q[i][1] * 100 + '%'; });
@@ -232,7 +245,7 @@ async function preview() {
   if (pv) { pvAgain = true; return; }
   pv = true;
   const p = pages[cur];
-  try { await queue(async () => { await need(p); const r = await run('preview', { id: p.id, quad: p.quad, filter: p.filter, rot: p.rot, cap: 800 }); if (pages[cur] === p && drag >= 0) { drawn++; const c = canvasOf(r); put(c); drop(c); } }); } catch (e) {}
+  try { await queue(async () => { await need(p); const r = await run('preview', { id: p.id, quad: p.quad, filter: p.filter, ink: p.ink || 0, rot: p.rot, cap: 800 }); if (pages[cur] === p && drag >= 0) { drawn++; const c = canvasOf(r); put(c); drop(c); } }); } catch (e) {}
   pv = false; if (pvAgain) { pvAgain = false; preview(); }
 }
 function zoom(x, y) {
@@ -272,14 +285,15 @@ async function act(o, before, p = pages[cur]) {
   if (!p) return; before(p); acts++; $('#spin').hidden = false; if (p === pages[cur]) info();
   try { await queue(() => rework(p, o)); } catch (e) { console.error(e); toast('Chưa xử lý được trang này, anh/chị thử lại nhé.'); }
   if (!--acts) $('#spin').hidden = true;
-  if (pages.length) { strips(); info(); place(); drawEd(); if (p === pages[cur]) drawRes(); }
+  if (pages.length) { strips(); info(); place(); drawEd(); if (p === pages[cur]) drawRes(); looks(); }
 }
 $('#bAuto').onclick = async () => { const p = pages[cur]; await act({ det: true }, () => {}); if (!p.found) toast('Không tìm được mép giấy, anh/chị kéo khung giúp nhé.'); };
 $('#bFull').onclick = () => act({}, p => { p.quad = FULL(); p.found = true; });
 $('#bRotL').onclick = () => act({}, p => { p.rot = (p.rot + 3) % 4; });
 $('#bRotR').onclick = () => act({}, p => { p.rot = (p.rot + 1) % 4; });
 $('#chips').onclick = e => { const b = e.target.closest('.chip'); if (!b) return; filterDef = b.dataset.m; store.set('filter', filterDef); act({}, p => { p.filter = filterDef; }); };
-$('#bAll').onclick = async () => { const f = pages[cur].filter, todo = pages.filter(p => p.filter !== f); for (const p of todo) await act({}, q => { q.filter = f; }, p); toast(`Đã đổi ${todo.length} trang.`); };
+$('#ink').onchange = e => { const v = +e.target.value; inkDef = v; act({}, p => { p.ink = v; }); };
+$('#bAll').onclick = async () => { const f = pages[cur].filter, k = pages[cur].ink || 0, todo = pages.filter(p => p.filter !== f || (p.ink || 0) !== k); for (const p of todo) await act({}, q => { q.filter = f; q.ink = k; }, p); toast(`Đã đổi ${todo.length} trang.`); };
 $('#bDel').onclick = () => {
   const i = cur, [p] = pages.splice(i, 1); keepOrder(); show();
   toast(`Đã xóa trang ${i + 1}.`, 6000, 'Hoàn tác', () => { pages.splice(i, 0, p); cur = i; keepOrder(); show(); });
@@ -311,7 +325,7 @@ $$('.sheet').forEach(s => { s.onclick = e => { if (e.target === s || e.target.cl
 
 // ---------- live camera ----------
 const vid = $('#vid'), live = $('#live'), tip = $('#tip');
-let stream = null, camRun = 0, camN = 0, auto = store.get('auto', '1') === '1', taking = false;
+let expo = null, seen = null, stream = null, camRun = 0, camN = 0, auto = store.get('auto', '1') === '1', taking = false;
 const native = () => $('#fCam').click();
 const stopCam = () => { if (stream) stream.getTracks().forEach(t => { t.onended = null; t.stop(); }); stream = null; };
 const media = v => navigator.mediaDevices.getUserMedia({ audio: false, video: v });
@@ -340,6 +354,9 @@ async function camStart(run, want) { // want: deviceId picked by hand
   tr.onended = () => camClose();
   const z = cap.zoom && cap.zoom.max > cap.zoom.min ? cap.zoom : null, zoomTo = v => tr.applyConstraints({ advanced: [{ zoom: Math.min(z.max, Math.max(z.min, v)) }] }).catch(() => {});
   if (z) await zoomTo(1);
+  // phones expose for the whole scene and burn white paper out: keep room to pull it down
+  const ev = cap.exposureCompensation; expo = null;
+  if (ev && ev.max > ev.min) { const step = Math.max(ev.step || 0.1, 0.33); expo = { v: 0, t: 0, lo: Math.max(ev.min, -2), hi: Math.min(ev.max, 1.3), step, set(v) { this.v = Math.min(this.hi, Math.max(this.lo, v)); this.t = performance.now(); return tr.applyConstraints({ advanced: [{ exposureCompensation: this.v }] }).catch(() => { expo = null; }); } }; await expo.set(0); }
   if (cap.focusMode && cap.focusMode.includes('continuous')) tr.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }).catch(() => {});
   const torch = $('#camTorch'); torch.hidden = !cap.torch; torch.setAttribute('aria-pressed', 'false');
   torch.onclick = async () => { const on = torch.getAttribute('aria-pressed') !== 'true'; try { await tr.applyConstraints({ advanced: [{ torch: on }] }); torch.setAttribute('aria-pressed', on); } catch (e) { torch.hidden = true; } };
@@ -377,17 +394,30 @@ function camClose() {
   camRun++; stopCam(); vid.srcObject = null; $('#cam').hidden = true;
   if (camN) { camN = 0; tab(pages.length && !pages[cur].found ? 'ed' : 'res'); show(); }
 }
+// How is the sheet lit? hot: share of burnt-out pixels, mid / top: typical and brightest paper level
+function light(d, w, h, q) {
+  const hs = new Uint32Array(256); let n = 0;
+  for (let i = 1; i < 40; i++) for (let j = 1; j < 40; j++) { const u = i / 40, v = j / 40, x = (1 - v) * ((1 - u) * q[0][0] + u * q[1][0]) + v * ((1 - u) * q[3][0] + u * q[2][0]), y = (1 - v) * ((1 - u) * q[0][1] + u * q[1][1]) + v * ((1 - u) * q[3][1] + u * q[2][1]), k = (Math.min(h - 1, y * h | 0) * w + Math.min(w - 1, x * w | 0)) * 4; hs[Math.max(d[k], d[k + 1], d[k + 2])]++; n++; }
+  const at = p => { let a = 0, b = 0; for (; b < 255; b++) { a += hs[b]; if (a >= n * p) break; } return b; }; let hot = 0; for (let b = 251; b < 256; b++) hot += hs[b];
+  return { hot: hot / n, mid: at(0.5), top: at(0.9) };
+}
 async function watch(id) {
   let last = null, still = 0, armed = true, shot = null, miss = 0;
   const far = (a, b) => Math.max(...a.map((p, i) => Math.hypot(p[0] - b[i][0], p[1] - b[i][1])));
   while (id === camRun) {
     const t0 = performance.now();
-    let quad = null;
+    let quad = null, glare = false;
     if (vid.readyState >= 2 && !taking) {
       const c = fit(vid, 320), d = px(c); drop(c);
       try { quad = (await run('detect', { d: d.data, w: d.width, h: d.height, fast: true })).quad; } catch (e) {}
       if (id !== camRun) return;
+      if (quad) {
+        const l = light(d.data, d.width, d.height, quad), now = performance.now();
+        if (expo && now - expo.t > 450) { if (l.hot > 0.015 && expo.v > expo.lo) expo.set(expo.v - expo.step * (l.hot > 0.15 ? 2 : 1)); else if (l.top < 150 && expo.v < expo.hi) expo.set(expo.v + expo.step); }
+        glare = l.hot > 0.03 && (!expo || expo.v <= expo.lo + 0.01 || l.mid < 215);
+      }
       const big = quad && quad.reduce((s, p, i) => { const n = quad[(i + 1) % 4]; return s + p[0] * n[1] - n[0] * p[1]; }, 0) / 2 > 0.15;
+      seen = quad && big ? { quad, ratio: d.width / d.height } : null;
       if (!quad || !big) { quad = null; if (++miss >= 2) { live.setAttribute('points', ''); last = null; still = 0; armed = true; } }
       else {
         miss = 0; live.setAttribute('points', quad.map(p => p.join(',')).join(' '));
@@ -395,8 +425,8 @@ async function watch(id) {
         still = last && far(quad, last) < 0.018 ? still + performance.now() - watch.t : 0; last = quad;
       }
       watch.t = performance.now();
-      if (!taking) tip.textContent = !quad ? 'Đưa camera thấy trọn tờ giấy' : !auto ? 'Đã thấy tờ giấy, bấm nút tròn để chụp' : !armed ? 'Đã chụp. Đổi sang trang khác' : 'Giữ yên máy…';
-      if (auto && armed && quad && still > 900) { armed = false; shot = quad; still = 0; snap(); }
+      if (!taking) tip.textContent = !quad ? 'Đưa camera thấy trọn tờ giấy' : glare ? 'Giấy bị lóa đèn, nghiêng máy một chút' : !auto ? 'Đã thấy tờ giấy, bấm nút tròn để chụp' : !armed ? 'Đã chụp. Đổi sang trang khác' : 'Giữ yên máy…';
+      if (auto && armed && quad && still > (glare ? 3000 : 900)) { armed = false; shot = quad; still = 0; snap(); }
     }
     await new Promise(r => setTimeout(r, Math.max(30, 140 - (performance.now() - t0))));
   }
@@ -406,14 +436,18 @@ async function snap() {
   if (taking || !stream || vid.readyState < 2) return;
   taking = true; const fl = $('#fl'); fl.classList.remove('go'); void fl.offsetWidth; fl.classList.add('go');
   if (navigator.vibrate) navigator.vibrate(40);
-  tip.textContent = 'Đang xử lý…';
+  tip.textContent = 'Giữ yên, đang chụp…';
   try {
-    let img = null;
-    if (Math.min(vid.videoWidth, vid.videoHeight) < 1400 && window.ImageCapture) { // weak video feed: ask the sensor for a full photo
-      try { img = await decode(await Promise.race([new ImageCapture(stream.getVideoTracks()[0]).takePhoto(), new Promise((_, no) => setTimeout(no, 4000))])); } catch (e) {}
+    let img = null; const hint = seen, tr = stream.getVideoTracks()[0];
+    if (window.ImageCapture) { // a real photo: far more detail and less grain than a video frame
+      try {
+        const lamp = $('#camTorch').getAttribute('aria-pressed') === 'true';
+        img = await decode(await Promise.race([new ImageCapture(tr).takePhoto(lamp ? {} : { fillLightMode: 'off' }).catch(() => new ImageCapture(tr).takePhoto()), new Promise((_, no) => setTimeout(() => no(new Error('slow')), 5000))]));
+        if (Math.max(img.width, img.height) < Math.max(vid.videoWidth, vid.videoHeight)) { drop(img); img = null; }
+      } catch (e) { console.warn('photo', e && e.message); img = null; }
     }
     img = img || fit(vid, MAXSRC);
-    camN++; const p = await queue(() => addImage(async () => img)); camBadge(p);
+    camN++; const p = await queue(() => addImage(async () => img, hint)); camBadge(p);
     if (!$('#cam').hidden) strips(); else show();
   } catch (e) { console.error(e); camN = Math.max(0, camN - 1); toast('Chưa chụp được, anh/chị thử lại nhé.'); }
   taking = false;
@@ -440,7 +474,9 @@ async function build(id) {
     let blob = p.out, w = p.ow, h = p.oh, bits = null;
     const pdfBits = opt.fmt === 'pdf' && p.filter === 'bw' && window.CompressionStream, want = opt.fmt === 'png' ? 'image/png' : 'image/jpeg';
     if (pdfBits || lo || blob.type !== want) {
-      const im = await decode(blob), c = fit(im, lo && !pdfBits ? 1700 : 9999); drop(im); w = c.width; h = c.height;
+      const im = await decode(blob), up = pdfBits ? Math.min(2, (lo ? 2400 : 3500) / Math.max(im.width, im.height)) : 1; let c;
+      if (up > 1) { c = mk(Math.round(im.width * up), Math.round(im.height * up)); const x = c.getContext('2d', { willReadFrequently: true }); x.imageSmoothingQuality = 'high'; x.drawImage(im, 0, 0, c.width, c.height); } else c = fit(im, lo && !pdfBits ? 1700 : 9999); // smooth edges first, then black and white
+      drop(im); w = c.width; h = c.height;
       if (pdfBits) bits = await deflate(Core.pack1(px(c).data, w, h)); else blob = await toBlob(c, want, lo ? 0.68 : 0.88);
       drop(c);
     }
