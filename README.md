@@ -8,6 +8,7 @@ Mọi xử lý diễn ra trên máy người dùng, ảnh không được gửi 
 |---|---|
 | `index.html`, `app.js` | Giao diện, camera, lưu và gửi tệp |
 | `core.js` | Xử lý ảnh: tìm mép giấy, nắn phối cảnh, làm trắng nền, nhận chiều chữ, tạo PDF |
+| `kho.js` | Kho tài liệu trong máy (IndexedDB), sao lưu và khôi phục bằng tệp .zip |
 | `worker.js` | Chạy `core.js` ở luồng riêng để app không bị đứng |
 | `sw.js`, `manifest.webmanifest` | Cài app và dùng khi không có mạng |
 | `heic-to.js` | Thư viện mở ảnh HEIC, giấy phép LGPL-3.0 (github.com/hoppergee/heic-to) |
