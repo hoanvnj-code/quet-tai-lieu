@@ -73,9 +73,9 @@ async function load(id, src) { // src: canvas or bitmap, longest side <= MAXSRC
   loaded = id; drop(a); return b;
 }
 async function need(p) { if (loaded === p.id) return; const im = await decode(p.src); drop(await load(p.id, im)); drop(im); }
-async function finish(p, r) {
+async function finish(p, r) { // store the picture. The frame itself is the user's: it is only written by makePage and "find edges"
   const c = canvasOf(r);
-  p.quad = r.quad; p.rot = r.rot; p.ow = r.w; p.oh = r.h;
+  p.ow = r.w; p.oh = r.h;
   p.out = p.filter === 'bw' ? await toBlob(c, 'image/png') : await toBlob(c, 'image/jpeg', 0.88);
   const t = fit(c, 240); p.thumb = t.toDataURL('image/jpeg', 0.75); drop(t); drop(c);
 }
@@ -86,16 +86,22 @@ async function makePage(img, sample, hint) { // hint: corners seen in the live v
   const small = await load(id, src); drop(src);
   const det = detIn(small); drop(small);
   const r = await run('process', { id, quad: null, det, hint: hint && Math.abs(hint.ratio / (p.sw / p.sh) - 1) < 0.04 ? hint.quad : null, filter: p.filter, ink: p.ink, rot: null, cap: CAP });
-  p.found = r.found; await finish(p, r);
+  p.found = r.found; p.quad = r.quad; p.rot = r.rot; p.crop = 'auto'; await finish(p, r);
   return p;
 }
-async function rework(p, o) { // o: {quad, det, filter, rot}
+// Each change to a page gets a number. A result is only used if nothing newer has been asked for in the meantime,
+// so a slow phone can never put an old frame back over the one just set by hand.
+const rev = new WeakMap(), bump = p => { const n = (rev.get(p) || 0) + 1; rev.set(p, n); return n; };
+async function rework(p, o, n) { // o.det: look for the edges again
+  const stale = () => rev.get(p) !== n; if (stale()) return;
   await need(p);
   let det = null;
   if (o.det) { const im = await decode(p.src), s = fit(im, SMALL); drop(im); det = detIn(s); drop(s); }
-  const r = await run('process', { id: p.id, quad: p.quad, det, filter: p.filter, ink: p.ink || 0, rot: p.rot, cap: CAP });
-  if (o.det) p.found = r.found;
-  await finish(p, r); keep(p);
+  if (stale()) return;
+  const r = await run('process', { id: p.id, quad: p.quad.map(q => q.slice()), det, exact: !o.det && p.crop !== 'auto' && !!p.crop, filter: p.filter, ink: p.ink || 0, rot: p.rot, cap: CAP });
+  if (stale()) return;
+  if (o.det) { if (r.found) { p.quad = r.quad; p.crop = 'auto'; p.found = true; } else if ((p.crop || 'auto') === 'auto') p.found = false; }
+  await finish(p, r); await keep(p); return r.found;
 }
 
 // ---------- documents ----------
@@ -191,9 +197,15 @@ function turn(c, r) {
 function tab(t) { $('#panes').dataset.tab = t; $$('#tabs button').forEach(b => b.setAttribute('aria-pressed', b.dataset.t === t)); if (t === 'res' && pages[cur]) looks(); }
 function paint() {
   const w = screen_ === 'work'; document.body.classList.toggle('has', w);
-  $('#work').hidden = $('#bar').hidden = !w; $('#home').hidden = w || !docs.length; $('#empty').hidden = w || !!docs.length;
+  $('#work').hidden = $('#bar').hidden = !w; $('#home').hidden = $('#hbar').hidden = w;
   if (w) $('#docT span').textContent = doc ? doc.name : 'Ảnh mẫu';
 }
+let homing = false;
+function goHome() { // from anywhere, closing whatever is open. Everything is already saved
+  const nm = doc && pages.length && screen_ === 'work' ? doc.name : ''; homing = true; if (stack.length) leave(stack[0].name); homing = false;
+  if (screen_ === 'home') unload(); scrollTo(0, 0); if (nm) toast(`Đã lưu “${nm}”.`);
+}
+$$('.goh').forEach(b => { b.onclick = goHome; });
 function work() { // open the editor on the loaded document
   if (screen_ !== 'work') { screen_ = 'work'; edFor = 0; lookFor = ''; scrollTo(0, 0); $('#view').hidden = true; enter('work', () => { screen_ = 'home'; if (has('view') && pages.length) { paint(); $('#view').hidden = false; drawView(); } else unload(); }); }
   show();
@@ -205,7 +217,8 @@ function show() {
 }
 function info() {
   const p = pages[cur], h = $('#hint');
-  h.textContent = p.found ? 'Chưa khớp mép giấy? Kéo thanh ở giữa cạnh để dời cả cạnh, kéo chấm tròn để chỉnh từng góc.' : 'Chưa thấy rõ mép giấy. Anh/chị kéo các thanh ở giữa cạnh và chấm tròn ở góc cho khớp tờ giấy.';
+  const mode = p.crop || 'auto'; [['#bAuto', 'auto'], ['#bMan', 'hand'], ['#bFull', 'full']].forEach(([b, k]) => $(b).setAttribute('aria-pressed', mode === k && (k !== 'auto' || p.found)));
+  h.textContent = mode === 'hand' ? 'Đang chỉnh tay: app giữ đúng khung anh/chị đặt, không tự sửa thêm.' : mode === 'full' ? 'Đang lấy toàn bộ ảnh. Kéo thanh hoặc chấm tròn để cắt bớt.' : p.found ? 'App đã tự tìm mép giấy. Kéo thanh ở giữa cạnh để dời cả cạnh, kéo chấm tròn để chỉnh từng góc.' : 'Chưa thấy rõ mép giấy. Anh/chị kéo các thanh ở giữa cạnh và chấm tròn ở góc cho khớp tờ giấy.';
   h.classList.toggle('warn', !p.found);
   $$('.chip').forEach(c => c.setAttribute('aria-pressed', c.dataset.m === p.filter));
   $('#ink').value = p.ink || 0; $('#inkW').hidden = p.filter === 'orig';
@@ -253,6 +266,9 @@ function strips() {
 let drag = -1, off = [0, 0], pv = false, pvAgain = false;
 const at = e => { const r = ed.getBoundingClientRect(); return [(e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height]; };
 const lim = v => Math.min(1, Math.max(0, v));
+// hand-set frames: kept exactly, and remembered so that "Thủ công" can bring them back
+const setHand = p => { p.found = true; p.crop = 'hand'; p.hand = p.quad.map(q => q.slice()); };
+function byHand() { const p = pages[cur]; bump(p); if (p.crop !== 'hand') { p.crop = 'hand'; p.found = true; info(); } }
 function corner(i, x, y) { const p = pages[cur], V = view(p); V[i] = [lim(x), lim(y)]; unview(p, V); place(); preview(); }
 // Slide side i of frame V by (dx, dy) screen pixels: its two corners glide along the neighbouring sides
 function slide(V, i, dx, dy) {
@@ -278,14 +294,14 @@ function zoom(x, y) {
   loupe.hidden = false; loupe.classList.toggle('right', x < 0.5 && y < 0.5);
 }
 handles.forEach((h, i) => {
-  h.onpointerdown = e => { e.preventDefault(); drag = i; h.setPointerCapture(e.pointerId); h.classList.add('act'); const [x, y] = at(e), q = view(pages[cur])[i]; off = [q[0] - x, q[1] - y]; zoom(q[0], q[1]); };
+  h.onpointerdown = e => { e.preventDefault(); byHand(); drag = i; h.setPointerCapture(e.pointerId); h.classList.add('act'); const [x, y] = at(e), q = view(pages[cur])[i]; off = [q[0] - x, q[1] - y]; zoom(q[0], q[1]); };
   h.onpointermove = e => { if (drag !== i) return; const [x, y] = at(e); corner(i, x + off[0], y + off[1]); zoom(...view(pages[cur])[i]); };
-  h.onpointerup = h.onpointercancel = () => { if (drag !== i) return; drag = -1; h.classList.remove('act'); loupe.hidden = true; act({}, p => { p.found = true; }); };
+  h.onpointerup = h.onpointercancel = () => { if (drag !== i) return; drag = -1; h.classList.remove('act'); loupe.hidden = true; act({}, setHand); };
   let kT = 0;
   h.onkeydown = e => {
     const d = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key]; if (!d) return;
-    e.preventDefault(); const s = e.shiftKey ? 0.02 : 0.004, q = view(pages[cur])[i]; corner(i, q[0] + d[0] * s, q[1] + d[1] * s);
-    clearTimeout(kT); kT = setTimeout(() => act({}, p => { p.found = true; }), 400);
+    e.preventDefault(); byHand(); const s = e.shiftKey ? 0.02 : 0.004, q = view(pages[cur])[i]; corner(i, q[0] + d[0] * s, q[1] + d[1] * s);
+    clearTimeout(kT); kT = setTimeout(() => act({}, setHand), 400);
   };
 });
 
@@ -293,25 +309,27 @@ sides.forEach((h, i) => {
   let from = null, V0 = null, kT = 0;
   const move = V => { const p = pages[cur]; unview(p, V); place(); preview(); };
   const mid = () => { const V = view(pages[cur]), b = V[(i + 1) % 4]; zoom((V[i][0] + b[0]) / 2, (V[i][1] + b[1]) / 2); };
-  h.onpointerdown = e => { e.preventDefault(); drag = 4 + i; from = [e.clientX, e.clientY]; V0 = view(pages[cur]); h.setPointerCapture(e.pointerId); h.classList.add('act'); mid(); };
+  h.onpointerdown = e => { e.preventDefault(); byHand(); drag = 4 + i; from = [e.clientX, e.clientY]; V0 = view(pages[cur]); h.setPointerCapture(e.pointerId); h.classList.add('act'); mid(); };
   h.onpointermove = e => { if (drag !== 4 + i) return; move(slide(V0, i, e.clientX - from[0], e.clientY - from[1])); mid(); };
-  h.onpointerup = h.onpointercancel = () => { if (drag !== 4 + i) return; drag = -1; h.classList.remove('act'); loupe.hidden = true; act({}, p => { p.found = true; }); };
+  h.onpointerup = h.onpointercancel = () => { if (drag !== 4 + i) return; drag = -1; h.classList.remove('act'); loupe.hidden = true; act({}, setHand); };
   h.onkeydown = e => {
     const d = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key]; if (!d) return;
-    e.preventDefault(); const s = e.shiftKey ? 10 : 2; move(slide(view(pages[cur]), i, d[0] * s, d[1] * s)); clearTimeout(kT); kT = setTimeout(() => act({}, p => { p.found = true; }), 400);
+    e.preventDefault(); byHand(); const s = e.shiftKey ? 10 : 2; move(slide(view(pages[cur]), i, d[0] * s, d[1] * s)); clearTimeout(kT); kT = setTimeout(() => act({}, setHand), 400);
   };
 });
 
 // ---------- page actions ----------
 let acts = 0;
 async function act(o, before, p = pages[cur]) {
-  if (!p) return; const d = doc, ps = pages, t = d && { d, ps }; before(p); acts++; if (t) hold(t); $('#spin').hidden = false; if (p === pages[cur]) info();
-  try { await queue(() => rework(p, o)); if (d && !p.sample) await saveDoc(d, ps); } catch (e) { console.error(e); toast('Chưa xử lý được trang này, anh/chị thử lại nhé.'); }
+  if (!p) return; let res; const d = doc, ps = pages, t = d && { d, ps }; before(p); const n = bump(p); acts++; if (t) hold(t); $('#spin').hidden = false; if (p === pages[cur]) info();
+  try { res = await queue(() => rework(p, o, n)); if (d && !p.sample) await saveDoc(d, ps); } catch (e) { console.error(e); toast('Chưa xử lý được trang này, anh/chị thử lại nhé.'); }
   if (t) free(t); if (!--acts) $('#spin').hidden = true;
   if (pages.length) { strips(); info(); place(); drawEd(); if (p === pages[cur]) drawRes(); looks(); }
+  return res;
 }
-$('#bAuto').onclick = async () => { const p = pages[cur]; await act({ det: true }, () => {}); if (!p.found) toast('Không tìm được mép giấy, anh/chị kéo khung giúp nhé.'); };
-$('#bFull').onclick = () => act({}, p => { p.quad = FULL(); p.found = true; });
+$('#bAuto').onclick = async () => { if (await act({ det: true }, () => {}) === false) toast('Không tìm được mép giấy, anh/chị kéo khung bằng tay giúp nhé.'); };
+$('#bFull').onclick = () => act({}, p => { p.quad = FULL(); p.found = true; p.crop = 'full'; });
+$('#bMan').onclick = () => { if (pages[cur].crop !== 'hand') act({}, p => { if (p.hand) p.quad = p.hand.map(q => q.slice()); setHand(p); }); };
 $('#bRotL').onclick = () => act({}, p => { p.rot = (p.rot + 3) % 4; });
 $('#bRotR').onclick = () => act({}, p => { p.rot = (p.rot + 1) % 4; });
 $('#chips').onclick = e => { const b = e.target.closest('.chip'); if (!b) return; filterDef = b.dataset.m; store.set('filter', filterDef); act({}, p => { p.filter = filterDef; }); };
@@ -321,7 +339,6 @@ $('#bDel').onclick = () => {
   const i = cur, d = doc, ps = pages, [p] = ps.splice(i, 1); saveDoc(); if (ps.length) show(); else leave('work');
   toast(ps.length ? `Đã xóa trang ${i + 1}.` : 'Đã xóa trang cuối, tài liệu cũng được bỏ.', 6000, 'Hoàn tác', () => { ps.splice(i, 0, p); saveDoc(d, ps); if (pages !== ps) { doc = d; pages = ps; } cur = i; work(); });
 };
-$('#bOk').onclick = () => { const nm = doc && doc.name; if (has('view')) leave('view'); else leave('work'); if (nm) toast(`Đã lưu “${nm}” trong kho.`); };
 $('#bBack').onclick = () => leave('work');
 $('#docT').onclick = () => { if (doc) rename(doc); };
 strip.onclick = e => {
@@ -336,13 +353,15 @@ document.addEventListener('keydown', e => {
   if (screen_ !== 'work' || !pages.length || e.target.closest('.h,.s,input,.sheet,.cam') || e.altKey || e.ctrlKey || e.metaKey) return;
   const d = { ArrowRight: 1, ArrowLeft: -1 }[e.key]; if (d && pages[cur + d]) { cur += d; show(); }
 });
-$('#bUp').onclick = $('#hUp').onclick = $('#bUp2').onclick = () => $('#fUp').click();
-$('#bCam').onclick = $('#hCam').onclick = $('#bCam2').onclick = $('#vCam').onclick = () => camOpen();
+// the buttons of the home screen always start a new document
+const fresh = () => { if (screen_ === 'home' && !has('view')) { doc = null; pages = []; cur = -1; } };
+$('#hUp').onclick = () => { fresh(); $('#fUp').click(); }; $('#hCam').onclick = () => { fresh(); camOpen(); };
+$('#bUp2').onclick = () => $('#fUp').click(); $('#bCam2').onclick = $('#vCam').onclick = () => camOpen();
 for (const id of ['#fCam', '#fUp']) $(id).onchange = e => { const f = [...e.target.files]; e.target.value = ''; if (f.length) addFiles(f); };
-document.addEventListener('paste', e => { const f = [...(e.clipboardData && e.clipboardData.files || [])]; if (f.length) { e.preventDefault(); addFiles(f); } });
+document.addEventListener('paste', e => { const f = [...(e.clipboardData && e.clipboardData.files || [])]; if (f.length) { e.preventDefault(); fresh(); addFiles(f); } });
 document.addEventListener('dragover', e => { e.preventDefault(); document.body.classList.add('over'); });
 document.addEventListener('dragleave', e => { if (!e.relatedTarget) document.body.classList.remove('over'); });
-document.addEventListener('drop', e => { e.preventDefault(); document.body.classList.remove('over'); if (e.dataTransfer.files.length) addFiles(e.dataTransfer.files); });
+document.addEventListener('drop', e => { e.preventDefault(); document.body.classList.remove('over'); if (e.dataTransfer.files.length) { fresh(); addFiles(e.dataTransfer.files); } });
 $$('.sheet').forEach(s => { s.addEventListener('click', e => { if (e.target === s || e.target.closest('[data-close]')) leave(s.id); }); });
 
 // ---------- live camera ----------
@@ -415,8 +434,8 @@ vid.onresize = camFit; addEventListener('resize', camFit);
 const camClose = () => leave('cam');
 function camDone() {
   camRun++; stopCam(); vid.srcObject = null;
-  if (camN && pages === camT.ps && pages.length) { camN = 0; cur = pages.length - 1; tab(pages[cur].found ? 'res' : 'ed'); work(); }
-  else if (doc && !pages.length && !busy.has(doc.id)) doc = null;
+  if (!homing && camN && pages === camT.ps && pages.length) { camN = 0; cur = pages.length - 1; tab(pages[cur].found ? 'res' : 'ed'); work(); }
+  else if (screen_ === 'home' && !has('view') && !homing) unload();
 }
 // How is the sheet lit? hot: share of burnt-out pixels, mid / top: typical and brightest paper level
 function light(d, w, h, q) {
@@ -477,7 +496,7 @@ async function snap() {
   taking = false;
 }
 function camBadge(p) { const b = $('#camLast'); b.disabled = !p; b.style.backgroundImage = p ? `url(${p.thumb})` : ''; b.innerHTML = p ? `<span>${pages.length}</span>` : ''; }
-$('#shot').onclick = snap; $('#camX').onclick = $('#camOk').onclick = $('#camLast').onclick = camClose;
+$('#shot').onclick = snap; $('#camOk').onclick = $('#camLast').onclick = camClose;
 $('#camAuto').onclick = e => { auto = !auto; store.set('auto', auto ? '1' : '0'); e.currentTarget.setAttribute('aria-pressed', auto); };
 document.addEventListener('visibilitychange', () => { if (document.hidden && stream) camClose(); });
 
@@ -609,7 +628,7 @@ let docs = [];
 const plain = t => t.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/gi, 'd').toLowerCase();
 function when(ms) {
   const d = new Date(ms), n = new Date(), day = x => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime(), ago = Math.round((day(n) - day(d)) / 864e5), hm = `${two(d.getHours())}:${two(d.getMinutes())}`;
-  return ago === 0 ? 'hôm nay ' + hm : ago === 1 ? 'hôm qua ' + hm : `${two(d.getDate())}/${two(d.getMonth() + 1)}/${d.getFullYear()}`;
+  return ago === 0 ? 'Hôm nay ' + hm : ago === 1 ? 'Hôm qua ' + hm : `${two(d.getDate())}/${two(d.getMonth() + 1)}/${d.getFullYear()}`;
 }
 const I = p => `<svg class="i" viewBox="0 0 24 24">${p}</svg>`;
 async function home() {
@@ -617,14 +636,15 @@ async function home() {
   if (screen_ === 'home') { paint(); drawList(); }
 }
 function drawList() {
-  const q = $('#q'); q.hidden = docs.length < 5; if (q.hidden) q.value = ''; const k = plain(q.value.trim()), L = docs.filter(d => plain(d.name).includes(k)), box = $('#list'); box.textContent = '';
-  $('#libT').textContent = `Tài liệu đã lưu (${docs.length})`; $('#none').hidden = L.length > 0;
+  const k = plain($('#q').value.trim()), L = docs.filter(d => plain(d.name).includes(k)), box = $('#list'); box.textContent = '';
+  $('#blank').hidden = docs.length > 0; $('#libH').hidden = $('#qW').hidden = !docs.length;
+  $('#libN').textContent = docs.length + ' tài liệu'; $('#none').hidden = !docs.length || L.length > 0;
   for (const d of L) {
     const el = document.createElement('div'); el.className = 'd';
-    el.innerHTML = `<button class="o"><span class="im"><img alt=""></span><span><b></b><small></small></span></button><button class="k" data-k="send">${I('<path d="M12 15V3M8 7l4-4 4 4M6 11H4v10h16V11h-2"/>')}</button><button class="k" data-k="menu">${I('<path d="M12 5.5v.01M12 12v.01M12 18.5v.01" stroke-width="3.6"/>')}</button>`;
-    el.querySelector('img').src = d.thumb || 'data:,'; el.querySelector('b').textContent = d.name; el.querySelector('small').textContent = `${d.n} trang, ${when(d.updated)}`;
-    const [o, a, m] = el.children; o.setAttribute('aria-label', 'Xem ' + d.name); a.setAttribute('aria-label', 'Lưu tệp hoặc gửi ' + d.name); m.setAttribute('aria-label', 'Thao tác với ' + d.name);
-    o.onclick = () => openView(d.id); a.onclick = () => run1(d.id, exportDoc); m.onclick = () => menu(d); box.appendChild(el);
+    el.innerHTML = `<button class="o"><span class="im"><img alt=""><i></i></span><span class="tx"><b></b><small></small></span></button><div class="ac"><button data-k="send">${I('<path d="M12 15V3M8 7l4-4 4 4M6 11H4v10h16V11h-2"/>')}Gửi</button><button data-k="add">${I('<path d="M4 8h3l2-3h6l2 3h3v11H4z"/><path d="M12 10v6M9 13h6"/>')}Chụp thêm</button><button data-k="menu">${I('<path d="M5.5 12h.01M12 12h.01M18.5 12h.01" stroke-width="3.6"/>')}</button></div>`;
+    el.querySelector('img').src = d.thumb || 'data:,'; el.querySelector('b').textContent = d.name; el.querySelector('small').textContent = when(d.updated); el.querySelector('i').textContent = d.n + ' trang';
+    el.querySelector('.o').setAttribute('aria-label', `Xem ${d.name}, ${d.n} trang`); const on = (n, t, fn) => { const b = el.querySelector(`[data-k=${n}]`); b.setAttribute('aria-label', t + ' ' + d.name); b.onclick = fn; };
+    el.querySelector('.o').onclick = () => openView(d.id); on('send', 'Gửi hoặc lưu tệp', () => run1(d.id, exportDoc)); on('add', 'Chụp thêm vào', () => run1(d.id, camOpen)); on('menu', 'Thao tác khác với', () => menu(d)); box.appendChild(el);
   }
 }
 $('#q').oninput = drawList;
@@ -659,7 +679,7 @@ $('#vX').onclick = () => leave('view'); $('#vEd').onclick = () => { tab('res'); 
 // backup
 let pack = null; const bkSay = (t, on) => { const e = $('#bkI'); e.textContent = t; e.classList.toggle('on', !!on); };
 const bkSize = () => bkSay(docs.length ? `Trong kho có ${docs.length} tài liệu, ${docs.reduce((a, d) => a + d.n, 0)} trang, khoảng ${mb(docs.reduce((a, d) => a + d.size, 0))}.` : 'Kho đang trống.');
-$('#bBk').onclick = $('#bBk0').onclick = () => { pack = null; $('#bkGo').textContent = 'Tạo bản sao lưu'; $('#bkGo').disabled = !docs.length; $('#bkIn').disabled = false; bkSize(); sheet('bk', () => { pack = null; }); };
+$('#bBk').onclick = () => { pack = null; $('#bkGo').textContent = 'Tạo bản sao lưu'; $('#bkGo').disabled = !docs.length; $('#bkIn').disabled = false; bkSize(); sheet('bk', () => { pack = null; }); };
 $('#bkGo').onclick = async () => {
   if (pack) return saveBlob(pack); $('#bkGo').disabled = $('#bkIn').disabled = true;
   try {

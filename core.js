@@ -486,14 +486,14 @@ const Core = (() => {
     const X0 = new Int32Array(w), FX = new Float32Array(w); for (let x = 0; x < w; x++) { const u = Math.max(0, Math.min(W - 1.001, (x + 0.5) / k - 0.5)); X0[x] = u | 0; FX[x] = u - X0[x]; }
     return (y, out) => { const v = Math.max(0, Math.min(H - 1.001, (y + 0.5) / k - 0.5)), y0 = v | 0, fy = v - y0, p = y0 * W, q = Math.min(H - 1, y0 + 1) * W; for (let x = 0; x < w; x++) { const i = X0[x], j = Math.min(W - 1, i + 1), t = a[p + i] + (a[p + j] - a[p + i]) * FX[x], b = a[q + i] + (a[q + j] - a[q + i]) * FX[x]; out[x] = t + (b - t) * fy; } };
   };
-  function filter(d, w, h, mode, ink) {
+  function filter(d, w, h, mode, ink, exact) { // exact: the frame was set by hand, leave its edges alone
     if (mode === 'orig') return d;
     const N = w * h, { B, W, H, k } = lighting(d, w, h), rd = B.map(b => lerp(b, W, H, k, w)), row = [0, 1, 2].map(() => new Float32Array(w));
     const out = new Uint8ClampedArray(N * 4), push = Math.pow(2, (ink || 0) * 0.4);
     if (mode === 'light') { // natural look: even light, paper almost white, tones kept
       const lut = new Uint8ClampedArray(1101); for (let i = 0; i <= 1100; i++) { const v = i / 1000; lut[i] = 255 * Math.min(1, Math.pow(Math.min(1, v * 0.985), 1.12 * push)); }
       for (let y = 0; y < h; y++) { for (let q = 0; q < 3; q++) rd[q](y, row[q]); for (let x = 0; x < w; x++) { const i = (y * w + x) * 4; for (let q = 0; q < 3; q++) out[i + q] = lut[Math.min(1100, d[i + q] / Math.max(12, row[q][x]) * 1000 | 0)]; out[i + 3] = 255; } }
-      trim(out, w, h); return out;
+      if (!exact) trim(out, w, h); return out;
     }
     // ink depth per channel, 0 = paper
     const D = [0, 1, 2].map(() => new Float32Array(N)), S = new Float32Array(N);
@@ -541,7 +541,7 @@ const Core = (() => {
         out[o] = a; out[o + 1] = b; out[o + 2] = c;
       }
     }
-    trim(out, w, h);
+    if (!exact) trim(out, w, h);
     return out;
   }
   // Wipe slivers of table left along the page edges. Marches inwards from each edge over pale, weakly
@@ -726,16 +726,16 @@ const Core = (() => {
       if (!S || S.id !== m.id) throw new Error('not loaded');
       let quad = m.quad, found = true;
       if (m.det) { quad = detect(m.det.d, m.det.w, m.det.h) || m.hint; found = !!quad; quad = quad || m.quad || [[0, 0], [1, 0], [1, 1], [0, 1]]; }
-      const f = flat(S.d, S.w, S.h, quad, m.cap, true);
+      const f = flat(S.d, S.w, S.h, quad, m.cap, !m.exact);
       let out = null, rot = m.rot;
       if (rot == null) rot = orient(f.d, f.w, f.h);
-      out = filter(f.d, f.w, f.h, m.filter, m.ink);
+      out = filter(f.d, f.w, f.h, m.filter, m.ink, m.exact);
       return Object.assign({ quad, found, rot }, rotate(out, f.w, f.h, rot));
     },
     preview(m) {
       if (!S || S.id !== m.id) throw new Error('not loaded');
       const f = flat(S.sd, S.sw, S.sh, m.quad, m.cap);
-      return rotate(filter(f.d, f.w, f.h, m.filter, m.ink), f.w, f.h, m.rot);
+      return rotate(filter(f.d, f.w, f.h, m.filter, m.ink, true), f.w, f.h, m.rot);
     },
     looks(m) { // small sample of every colour mode
       if (!S || S.id !== m.id) throw new Error('not loaded');
