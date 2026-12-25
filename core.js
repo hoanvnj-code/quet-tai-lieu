@@ -420,12 +420,14 @@ const Core = (() => {
     }
     const h = solve(A, B); h.push(1); return h;
   }
-  function outSize(q, cap) {
+  const ID1 = 85.6 / 53.98; // bank and identity cards all share this shape
+  function outSize(q, cap, card) {
     const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
     let ow = Math.max(dist(q[0], q[1]), dist(q[3], q[2])), oh = Math.max(dist(q[0], q[3]), dist(q[1], q[2]));
     // a sheet within 7% of the A-series ratio is taken as A4/A5, so pages come out undistorted and fill the PDF page
     const r = Math.max(ow, oh) / Math.min(ow, oh);
-    if (Math.abs(r / Math.SQRT2 - 1) < 0.07) { if (ow > oh) oh = ow / Math.SQRT2; else ow = oh / Math.SQRT2; }
+    if (card && Math.abs(r / ID1 - 1) < 0.2) { if (ow > oh) oh = ow / ID1; else ow = oh / ID1; }
+    else if (Math.abs(r / Math.SQRT2 - 1) < 0.07) { if (ow > oh) oh = ow / Math.SQRT2; else ow = oh / Math.SQRT2; }
     const s = Math.min(1, cap / Math.max(ow, oh));
     return [Math.max(2, Math.round(ow * s)), Math.max(2, Math.round(oh * s))];
   }
@@ -598,8 +600,35 @@ const Core = (() => {
     }
     return o;
   }
+  // Cards are printed in colour from edge to edge, so there is no paper to turn white: stretch the tones evenly and keep the colours.
+  function tone(d, w, h, ink) {
+    const hs = new Uint32Array(256); let n = 0; for (let i = 0; i < d.length; i += 28) { hs[(d[i] * 77 + d[i + 1] * 151 + d[i + 2] * 28) >> 8]++; n++; }
+    const at = p => { let a = 0, b = 0; for (; b < 255; b++) { a += hs[b]; if (a >= n * p) break; } return b; };
+    const lo = Math.min(40, at(0.01) * 0.6), hi = Math.max(at(0.97), lo + 90), g = Math.min(2.2, 240 / (hi - lo)), k = Math.pow(2, (ink || 0) * 0.35) * 1.04, lut = new Uint8ClampedArray(256);
+    for (let v = 0; v < 256; v++) lut[v] = 255 * Math.pow(Math.min(1, Math.max(0, (v - lo) * g / 255)), k);
+    const Y = new Float32Array(w * h); for (let i = 0; i < Y.length; i++) Y[i] = 0.3 * d[i * 4] + 0.59 * d[i * 4 + 1] + 0.11 * d[i * 4 + 2];
+    const bl = boxBlur(Y, w, h, Math.max(1, Math.round(w / 1100))), out = new Uint8ClampedArray(d.length);
+    for (let i = 0; i < Y.length; i++) { let e = Y[i] - bl[i]; e = Math.abs(e) < 3 ? 0 : e * 0.7; for (let q = 0; q < 3; q++) out[i * 4 + q] = lut[Math.max(0, Math.min(255, d[i * 4 + q] + e)) | 0]; out[i * 4 + 3] = 255; }
+    return out;
+  }
+  // the four round corners of a card show the table behind it: paint them white
+  function round(d, w, h) {
+    if (Math.abs(Math.max(w, h) / Math.min(w, h) / ID1 - 1) > 0.02) return d;
+    const r = Math.max(w, h) * 0.0385;
+    for (let y = 0; y < r; y++) for (let x = 0; x < r; x++) {
+      const a = Math.min(1, Math.max(0, Math.hypot(r - x - 0.5, r - y - 0.5) - r + 0.5)); if (!a) continue;
+      for (const i of [y * w + x, y * w + w - 1 - x, (h - 1 - y) * w + x, (h - 1 - y) * w + w - 1 - x]) for (let q = 0; q < 3; q++) d[i * 4 + q] += (255 - d[i * 4 + q]) * a;
+    }
+    return d;
+  }
+  // The shape of a card is known: of the frame found in the photo and the one seen live, keep the one closest to it
+  function likeCard(t, hint) {
+    const odd = q => { const p = q.map(v => [v[0] * t.w, v[1] * t.h]), L = i => Math.hypot(p[(i + 1) % 4][0] - p[i][0], p[(i + 1) % 4][1] - p[i][1]), a = L(0), b = L(1), c = L(2), e = L(3), l = Math.max(a + c, b + e), k = Math.min(a + c, b + e); return Math.abs(Math.log(l / k / ID1)) + Math.abs(Math.log(a / c)) + Math.abs(Math.log(b / e)); };
+    const q = detect(t.d, t.w, t.h); return q && hint ? odd(hint) < odd(q) - 0.08 ? hint : q : q || hint;
+  }
+  const paint = (f, m, mode, ink, exact) => m.card ? (m.whole ? x => x : x => round(x, f.w, f.h))(mode === 'color' ? tone(f.d, f.w, f.h, ink) : filter(f.d, f.w, f.h, mode, ink, true)) : filter(f.d, f.w, f.h, mode, ink, exact);
   // Guess how many clockwise quarter-turns make the text upright. d: RGBA of the flattened page.
-  function orient(d, w, h) {
+  function orient(d, w, h, card) { // card: always read lying down, and only turned over when the text clearly says so
     const s = Math.min(1, 900 / Math.max(w, h)), W = Math.max(8, Math.round(w * s)), H = Math.max(8, Math.round(h * s));
     const sm = new Uint8ClampedArray(W * H * 4);
     for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
@@ -632,8 +661,8 @@ const Core = (() => {
       const r = wig(rows), c = wig(cols);
       if (r > c * 1.2) vr += n; else if (c > r * 1.2) vc += n;
     }
-    if (!vr && !vc) return 0;
-    const vertical = vc > vr;
+    if (!vr && !vc && !card) return 0;
+    const vertical = card ? h > w : vc > vr;
     // 2) upright or upside down? Vietnamese/Latin text carries more marks above the x-height band than below
     const RW = vertical ? H : W, RH = vertical ? W : H;
     const at = vertical ? (x, y) => ink(y, H - 1 - x) : ink;
@@ -661,7 +690,7 @@ const Core = (() => {
       }
     }
     let flip = 0;
-    if (down > up * 1.1) flip = 2;
+    if (down > up * (card ? 1.6 : 1.1)) flip = 2;
     return ((vertical ? 1 : 0) + flip) % 4;
   }
   // Pack an RGBA black/white page to 1 bit per pixel (1 = white), rows padded to bytes
@@ -670,37 +699,46 @@ const Core = (() => {
     for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (d[(y * w + x) * 4] > 127) out[y * rb + (x >> 3)] |= 128 >> (x & 7);
     return out;
   }
-  // Minimal PDF, one image per page. pages: [{jpeg|bits:Uint8Array, w, h}] (bits = zlib-deflated pack1), size: 'a4'|'fit'
+  // Minimal PDF. pages: [{jpeg|bits, w, h}] one picture per page, or [{items: [{jpeg|bits, w, h, x, y, dw, dh}]}] an A4 page with
+  // pictures placed in millimetres from the top left. bits = zlib-deflated pack1. size: 'a4'|'fit'
   function pdf(pages, size) {
     const enc = new TextEncoder(), parts = [], offs = []; let off = 0;
     const push = x => { const b = typeof x === 'string' ? enc.encode(x) : x; parts.push(b); off += b.length; };
-    const f = v => (Math.round(v * 100) / 100).toString();
-    const n = pages.length, N = 2 + 3 * n;
+    const f = v => (Math.round(v * 100) / 100).toString(), MM = 72 / 25.4;
+    const laid = pages.map(p => {
+      if (p.items) return { PW: 595.28, PH: 841.89, im: p.items.map(o => ({ o, x: o.x * MM, y: 841.89 - (o.y + o.dh) * MM, dw: o.dw * MM, dh: o.dh * MM })) };
+      const land = p.w > p.h; let PW = land ? 841.89 : 595.28, PH = land ? 595.28 : 841.89, dw, dh, x, y;
+      if (size === 'a4') { const s = Math.min(PW / p.w, PH / p.h); dw = p.w * s; dh = p.h * s; x = (PW - dw) / 2; y = (PH - dh) / 2; }
+      else { const s = 841.89 / Math.max(p.w, p.h); PW = dw = p.w * s; PH = dh = p.h * s; x = y = 0; }
+      return { PW, PH, im: [{ o: p, x, y, dw, dh }] };
+    });
+    let N = 2; for (const l of laid) { l.id = N + 1; N += 2 + l.im.length; }
     push('%PDF-1.4\n%âãÏÓ\n');
     offs[1] = off; push('1 0 obj\n<</Type/Catalog/Pages 2 0 R>>\nendobj\n');
-    offs[2] = off; push(`2 0 obj\n<</Type/Pages/Count ${n}/Kids[${pages.map((_, i) => `${3 + 3 * i} 0 R`).join(' ')}]>>\nendobj\n`);
-    pages.forEach((p, i) => {
-      const id = 3 + 3 * i, land = p.w > p.h;
-      let PW = land ? 841.89 : 595.28, PH = land ? 595.28 : 841.89, dw, dh, x, y;
-      if (size === 'a4') {
-        const s = Math.min(PW / p.w, PH / p.h); dw = p.w * s; dh = p.h * s; x = (PW - dw) / 2; y = (PH - dh) / 2;
-      } else {
-        const s = 841.89 / Math.max(p.w, p.h); PW = dw = p.w * s; PH = dh = p.h * s; x = y = 0;
-      }
+    offs[2] = off; push(`2 0 obj\n<</Type/Pages/Count ${laid.length}/Kids[${laid.map(l => `${l.id} 0 R`).join(' ')}]>>\nendobj\n`);
+    for (const { PW, PH, im, id } of laid) {
       offs[id] = off;
-      push(`${id} 0 obj\n<</Type/Page/Parent 2 0 R/MediaBox[0 0 ${f(PW)} ${f(PH)}]/Resources<</XObject<</Im0 ${id + 2} 0 R>>>>/Contents ${id + 1} 0 R>>\nendobj\n`);
-      const cs = `q ${f(dw)} 0 0 ${f(dh)} ${f(x)} ${f(y)} cm /Im0 Do Q`;
+      push(`${id} 0 obj\n<</Type/Page/Parent 2 0 R/MediaBox[0 0 ${f(PW)} ${f(PH)}]/Resources<</XObject<<${im.map((_, k) => `/Im${k} ${id + 2 + k} 0 R`).join('')}>>>>/Contents ${id + 1} 0 R>>\nendobj\n`);
+      const cs = im.map((m, k) => `q ${f(m.dw)} 0 0 ${f(m.dh)} ${f(m.x)} ${f(m.y)} cm /Im${k} Do Q`).join('\n');
       offs[id + 1] = off; push(`${id + 1} 0 obj\n<</Length ${cs.length}>>\nstream\n${cs}\nendstream\nendobj\n`);
-      offs[id + 2] = off;
-      const body = p.bits || p.jpeg, kind = p.bits ? '/ColorSpace/DeviceGray/BitsPerComponent 1/Filter/FlateDecode' : '/ColorSpace/DeviceRGB/BitsPerComponent 8/Filter/DCTDecode';
-      push(`${id + 2} 0 obj\n<</Type/XObject/Subtype/Image/Width ${p.w}/Height ${p.h}${kind}/Length ${body.length}>>\nstream\n`);
-      push(body); push('\nendstream\nendobj\n');
-    });
+      im.forEach(({ o }, k) => {
+        offs[id + 2 + k] = off;
+        const body = o.bits || o.jpeg, kind = o.bits ? '/ColorSpace/DeviceGray/BitsPerComponent 1/Filter/FlateDecode' : '/ColorSpace/DeviceRGB/BitsPerComponent 8/Filter/DCTDecode';
+        push(`${id + 2 + k} 0 obj\n<</Type/XObject/Subtype/Image/Width ${o.w}/Height ${o.h}${kind}/Length ${body.length}>>\nstream\n`);
+        push(body); push('\nendstream\nendobj\n');
+      });
+    }
     const sx = off;
     push(`xref\n0 ${N + 1}\n0000000000 65535 f \n`);
     for (let i = 1; i <= N; i++) push(String(offs[i]).padStart(10, '0') + ' 00000 n \n');
     push(`trailer\n<</Size ${N + 1}/Root 1 0 R>>\nstartxref\n${sx}\n%%EOF\n`);
     return parts;
+  }
+  // Where the sides of a card go on an A4 sheet, in millimetres. cards: [{w, h}] one or two; big: enlarged for easy reading
+  function sheet(cards, big) {
+    const gap = 18, b = cards.map(c => { const k = 85.6 / Math.max(c.w, c.h); return [c.w * k, c.h * k]; }), sum = b.reduce((a, c) => a + c[1], 0);
+    const s = big ? Math.min(1.7, 180 / Math.max(...b.map(c => c[0])), (297 - 30 - gap) / Math.max(sum, 108)) : 1, full = Math.max(sum, cards.length < 2 ? sum * 2 : sum) * s + gap;
+    let y = Math.max(15, (297 - full) * 0.42); return b.map(([w, h]) => { const o = { x: (210 - w * s) / 2, y, dw: w * s, dh: h * s }; y += h * s + gap; return o; });
   }
   function rotate(d, w, h, r) {
     r = ((r % 4) + 4) % 4;
@@ -714,8 +752,9 @@ const Core = (() => {
   }
   // ---- jobs, run in worker.js (or on the page itself when workers are unavailable) ----
   let S = null; // the page whose pixels are loaded: {id, d, w, h, sd, sw, sh}
-  const flat = (d, w, h, quad, cap, tidy) => {
-    const q = quad.map(p => [p[0] * w, p[1] * h]), [ow, oh] = outSize(q, cap), o = warp(d, w, h, q, ow, oh);
+  const flat = (d, w, h, quad, cap, tidy, card, auto) => {
+    let q = quad.map(p => [p[0] * w, p[1] * h]); if (card && auto) { const m = [0, 1].map(k => (q[0][k] + q[1][k] + q[2][k] + q[3][k]) / 4); q = q.map(p => [p[0] + (m[0] - p[0]) * 0.012, p[1] + (m[1] - p[1]) * 0.012]); } // a hair inside the edge: no table, no shadow
+    const [ow, oh] = outSize(q, card ? Math.min(cap, 1800) : cap, card), o = warp(d, w, h, q, ow, oh);
     const whole = quad.every(p => (p[0] < 0.004 || p[0] > 0.996) && (p[1] < 0.004 || p[1] > 0.996));
     return { d: tidy && !whole ? clean(o, ow, oh, d, w, h, q) : o, w: ow, h: oh };
   };
@@ -725,23 +764,23 @@ const Core = (() => {
     process(m) {
       if (!S || S.id !== m.id) throw new Error('not loaded');
       let quad = m.quad, found = true;
-      if (m.det) { quad = detect(m.det.d, m.det.w, m.det.h) || m.hint; found = !!quad; quad = quad || m.quad || [[0, 0], [1, 0], [1, 1], [0, 1]]; }
-      const f = flat(S.d, S.w, S.h, quad, m.cap, !m.exact);
+      if (m.det) { quad = (m.card ? likeCard(m.det, m.hint) : detect(m.det.d, m.det.w, m.det.h)) || m.hint; found = !!quad; quad = quad || m.quad || [[0, 0], [1, 0], [1, 1], [0, 1]]; }
+      const f = flat(S.d, S.w, S.h, quad, m.cap, !m.exact && !m.card, m.card && !m.whole, !m.exact);
       let out = null, rot = m.rot;
-      if (rot == null) rot = orient(f.d, f.w, f.h);
-      out = filter(f.d, f.w, f.h, m.filter, m.ink, m.exact);
+      if (rot == null) rot = orient(f.d, f.w, f.h, m.card);
+      out = paint(f, m, m.filter, m.ink, m.exact);
       return Object.assign({ quad, found, rot }, rotate(out, f.w, f.h, rot));
     },
     preview(m) {
       if (!S || S.id !== m.id) throw new Error('not loaded');
-      const f = flat(S.sd, S.sw, S.sh, m.quad, m.cap);
-      return rotate(filter(f.d, f.w, f.h, m.filter, m.ink, true), f.w, f.h, m.rot);
+      const f = flat(S.sd, S.sw, S.sh, m.quad, m.cap, false, m.card && !m.whole);
+      return rotate(paint(f, m, m.filter, m.ink, true), f.w, f.h, m.rot);
     },
     looks(m) { // small sample of every colour mode
       if (!S || S.id !== m.id) throw new Error('not loaded');
-      const f = flat(S.sd, S.sw, S.sh, m.quad, m.cap); return { list: m.modes.map(k => rotate(filter(f.d.slice(), f.w, f.h, k, k === 'orig' ? 0 : m.ink), f.w, f.h, m.rot)) };
+      const f = flat(S.sd, S.sw, S.sh, m.quad, m.cap, false, m.card && !m.whole); return { list: m.modes.map(k => rotate(paint({ d: f.d.slice(), w: f.w, h: f.h }, m, k, k === 'orig' ? 0 : m.ink), f.w, f.h, m.rot)) };
     }
   };
-  return { detect, warp, outSize, filter, pdf, pack1, orient, rotate, jobs };
+  return { detect, warp, outSize, filter, pdf, sheet, pack1, orient, rotate, jobs };
 })();
 if (typeof module !== 'undefined') module.exports = Core;

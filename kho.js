@@ -64,7 +64,7 @@ const Kho = (() => {
     const z = zip(), used = new Set(), list = []; let i = 0;
     for (const d of docs) {
       tell(++i, docs.length); let dir = clean(d.name), k = 2; while (used.has(dir.toLowerCase())) dir = clean(d.name) + ' (' + k++ + ')'; used.add(dir.toLowerCase());
-      const e = { id: d.id, name: d.name, created: d.created, updated: d.updated, pages: [] };
+      const e = { id: d.id, name: d.name, created: d.created, updated: d.updated, n: d.n, pages: [] };
       for (const pid of d.order) { const p = await api.get('pages', pid); if (!p) continue; const n = two(e.pages.length + 1), out = `${dir}/Trang ${n}.${ext(p.out)}`, src = `${dir}/Anh goc/Trang ${n}.jpg`; await z.add(out, p.out); await z.add(src, p.src); const { out: _o, src: _s, id: _i, doc: _d, ...rest } = p; e.pages.push({ ...rest, out, src }); }
       list.push(e);
     }
@@ -78,7 +78,7 @@ const Kho = (() => {
       tell(++i, data.docs.length); const old = have.get(d.id); if (old && old.updated >= d.updated) { same++; continue; }
       const id = old ? newId() : d.id, order = []; let size = 0, thumb = '';
       for (const p of d.pages) { const o = f.get(p.out), s = f.get(p.src); if (!o || !s) continue; const pid = newId(), out = new Blob([await o.arrayBuffer()], { type: p.out.endsWith('.png') ? 'image/png' : 'image/jpeg' }), src = new Blob([await s.arrayBuffer()], { type: 'image/jpeg' }); await api.put('pages', { ...p, id: pid, doc: id, out, src }); order.push(pid); size += out.size + src.size; thumb = thumb || p.thumb; }
-      if (!order.length) continue; await api.put('docs', { id, name: old ? d.name + ' (bản sao lưu)' : d.name, created: d.created, updated: d.updated, order, n: order.length, size, thumb }); added++;
+      if (!order.length) continue; await api.put('docs', { id, name: old ? d.name + ' (bản sao lưu)' : d.name, created: d.created, updated: d.updated, order, n: order.length === d.pages.length && d.n || order.length, size, thumb, tv: d.pages[0].tv }); added++;
     }
     return { added, same };
   }
