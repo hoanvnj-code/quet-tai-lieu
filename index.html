@@ -1,0 +1,267 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Quét tài liệu</title>
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="theme-color" content="#00463c">
+<meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"><meta name="apple-mobile-web-app-title" content="Quét tài liệu">
+<meta name="description" content="Chụp giấy tờ, tự cắt, nắn thẳng và lưu thành PDF hoặc ảnh. Xử lý ngay trên máy, không gửi ảnh đi đâu.">
+<link rel="icon" type="image/png" sizes="192x192" href="icon-192.png"><link rel="apple-touch-icon" href="apple-touch-icon.png">
+<style>
+@font-face{font-family:Inter;font-weight:100 900;font-display:swap;src:url(inter-latin-ext-wght-normal.woff2) format("woff2");unicode-range:U+0100-02BA,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C0}
+@font-face{font-family:Inter;font-weight:100 900;font-display:swap;src:url(inter-vietnamese-wght-normal.woff2) format("woff2");unicode-range:U+0102-0103,U+0110-0111,U+0128-0129,U+0168-0169,U+01A0-01A1,U+01AF-01B0,U+0300-0301,U+0303-0304,U+0308-0309,U+0323,U+0329,U+1EA0-1EF9,U+20AB}
+@font-face{font-family:Inter;font-weight:100 900;font-display:swap;src:url(inter-latin-wght-normal.woff2) format("woff2");unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF}
+@font-face{font-family:"Inter Tight";font-weight:700;font-display:swap;src:url(inter-tight-vietnamese-700-normal.woff2) format("woff2");unicode-range:U+0102-0103,U+0110-0111,U+0128-0129,U+0168-0169,U+01A0-01A1,U+01AF-01B0,U+0300-0301,U+0303-0304,U+0308-0309,U+0323,U+0329,U+1EA0-1EF9,U+20AB}
+@font-face{font-family:"Inter Tight";font-weight:700;font-display:swap;src:url(inter-tight-latin-700-normal.woff2) format("woff2");unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+2000-206F}
+:root{color-scheme:light dark;--g:#00463c;--lime:#e6f5c8;--coral:#e8503a;--bg:light-dark(#ffffff,#0b1412);--ink:light-dark(#10201c,#e7efe9);--mute:light-dark(#4d5f58,#a3b6ae);--card:light-dark(#f2f5f0,#13201d);--line:light-dark(#d3ddd4,#2b3f38);--pick:light-dark(#00463c,#e6f5c8);--warn:light-dark(#b3321d,#ff9a88)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Inter,system-ui,sans-serif;overflow-x:clip;min-height:100vh;min-height:100dvh;display:flex;flex-direction:column;-webkit-tap-highlight-color:transparent}
+h1,h2{font-family:"Inter Tight",Inter,sans-serif;font-weight:700;line-height:1.05;margin:0}
+h2{font-size:22px}
+button,select,input{font:inherit;color:inherit}
+button{cursor:pointer;border:0;background:none;min-height:44px;border-radius:10px;touch-action:manipulation}
+:is(button,select,input,a):focus-visible{outline:3px solid var(--coral);outline-offset:2px}
+button:disabled{opacity:.4;cursor:default}
+svg.i{width:22px;height:22px;flex:none;stroke:currentColor;fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:9px;padding:0 18px;min-height:48px;font-weight:600;border-radius:12px}
+.lime{background:var(--lime);color:var(--g)}.ghost{border:2px solid var(--lime);color:var(--lime)}
+.coral{background:var(--coral);color:#fff}.plain{border:1px solid var(--line);background:var(--bg)}
+.hint{margin:0;font-size:15px;color:var(--mute)}.hint.warn{color:var(--warn);font-weight:500}
+[hidden]{display:none!important}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+
+<style>
+.top{background:var(--g);color:#fff;padding:env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left)}
+.top .in{max-width:1240px;margin:0 auto;padding:18px 20px;display:flex;gap:12px;align-items:center;justify-content:space-between}
+.top h1{font-size:clamp(26px,5vw,40px)}
+.top .r{display:flex;gap:8px}
+.top .r button{color:var(--lime);font-weight:600;padding:0 14px;border:1px solid rgba(230,245,200,.45);display:inline-flex;align-items:center;gap:8px;font-size:15px;white-space:nowrap}
+.top h1{white-space:nowrap}.has .top .in{padding-block:10px}.has .top h1{font-size:24px}@media(max-width:800px){.has #bInstall{display:none}}
+</style>
+<header class="top"><div class="in">
+  <h1>Quét tài liệu</h1>
+  <div class="r">
+    <button id="bInstall" hidden><svg class="i" viewBox="0 0 24 24"><rect x="6" y="2" width="12" height="20" rx="2.5"/><path d="M12 7v7M9 11.5l3 3 3-3"/></svg>Cài app</button>
+    <button id="bNew" hidden>Tài liệu mới</button>
+  </div>
+</div></header>
+
+<style>
+.empty{background:var(--g);color:#fff;flex:1;display:grid;align-items:center;padding:8px max(20px,env(safe-area-inset-right)) calc(32px + env(safe-area-inset-bottom)) max(20px,env(safe-area-inset-left))}
+.drop{max-width:760px;width:100%;margin:0 auto;display:grid;justify-items:center;gap:20px;text-align:center;padding:24px 0;border-radius:18px}
+.drop svg.art{width:min(440px,100%);height:auto}
+.drop p{margin:0;color:var(--lime);font-size:18px;max-width:34ch;text-wrap:balance}
+.drop .go{display:grid;gap:12px;width:min(360px,100%)}
+.drop .go .btn{min-height:60px;font-size:18px}
+.drop small{color:var(--lime);font-size:14px;max-width:46ch}
+.drop .txt{color:var(--lime);text-decoration:underline;text-underline-offset:4px}
+body.over .drop{outline:3px dashed var(--lime);outline-offset:6px}
+</style>
+<section class="empty" id="empty" hidden>
+  <div class="drop">
+    <svg class="art" viewBox="0 0 440 210" aria-hidden="true">
+      <g transform="rotate(-9 110 105)"><path d="M50 40 68 22H170V186H50z" fill="#f4f1ea"/><path d="M50 40 68 22V40z" fill="#c9cfc2"/><g fill="#93a89f"><path d="M74 48h72v8H74zM68 72h84v5H68zM68 86h78v5H68zM68 100h84v5H68zM68 114h60v5H68z"/></g><circle cx="138" cy="152" r="15" fill="none" stroke="#e8503a" stroke-width="3"/></g>
+      <path d="M42 36 158 16 188 180 68 200z" fill="none" stroke="#e6f5c8" stroke-width="2.5"/>
+      <g fill="#e6f5c8"><circle cx="42" cy="36" r="8"/><circle cx="158" cy="16" r="8"/><circle cx="188" cy="180" r="8"/><circle cx="68" cy="200" r="8"/></g>
+      <path d="M226 105h52m-13-13 13 13-13 13" stroke="#ff7a64" stroke-width="5" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+      <rect x="306" y="22" width="120" height="168" rx="3" fill="#fff"/><g fill="#10201c"><path d="M330 48h72v8h-72zM324 72h84v5h-84zM324 86h78v5h-78zM324 100h84v5h-84zM324 114h60v5h-60z"/></g><circle cx="394" cy="152" r="15" fill="none" stroke="#e8503a" stroke-width="3"/>
+    </svg>
+    <p>Chụp giấy tờ, app tự cắt, nắn thẳng và làm trắng nền</p>
+    <div class="go">
+      <button class="btn lime" id="bCam"><svg class="i" viewBox="0 0 24 24"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg>Chụp tài liệu</button>
+      <button class="btn ghost" id="bUp"><svg class="i" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m4 17 5-5 4 4 3-3 4 4"/><circle cx="15.5" cy="8.5" r="1.4"/></svg>Chọn ảnh có sẵn</button>
+    </div>
+    <button class="txt" id="bSample">Thử với ảnh mẫu</button>
+    <small>Ảnh được xử lý ngay trên máy, không gửi đi đâu.</small>
+  </div>
+</section>
+
+<style>
+main{flex:1;width:100%;max-width:1240px;margin:0 auto;padding:16px max(20px,env(safe-area-inset-right)) calc(120px + env(safe-area-inset-bottom)) max(20px,env(safe-area-inset-left));display:grid;gap:16px;align-content:start}
+.tabs{display:none}
+.panes{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:20px;align-items:start}
+.pane{background:var(--card);border-radius:16px;padding:14px;display:grid;gap:12px}
+.ph{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.tools{display:flex;gap:6px;flex-wrap:wrap}
+.tb{display:inline-flex;align-items:center;justify-content:center;gap:7px;padding:0 12px;border:1px solid var(--line);background:var(--bg);font-size:15px;font-weight:500}
+.tb.del{color:var(--warn)}
+.view{display:grid;place-items:center;padding:24px;background:light-dark(#e1e7e0,#0a110f);border-radius:12px;min-height:260px;position:relative}
+.stage{position:relative;line-height:0;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+#ed,#res{display:block;max-width:100%;max-height:56vh;max-height:56dvh}
+#res{background:#fff;box-shadow:0 6px 24px rgba(0,0,0,.18)}
+.stage svg{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;overflow:visible}
+.h{position:absolute;width:52px;height:52px;margin:-26px 0 0 -26px;border-radius:50%;touch-action:none;cursor:grab;padding:0;min-height:0}
+.h::after{content:"";position:absolute;inset:14px;border-radius:50%;background:var(--lime);border:3px solid var(--g);box-shadow:0 1px 6px rgba(0,0,0,.5)}
+.h.act{cursor:grabbing}.h.act::after{background:var(--coral)}
+#loupe{position:absolute;top:8px;left:8px;width:120px;height:120px;border-radius:50%;border:3px solid var(--lime);box-shadow:0 4px 18px rgba(0,0,0,.5);pointer-events:none;z-index:2}
+#loupe.right{left:auto;right:8px}
+.chips{display:flex;gap:8px;flex-wrap:wrap}
+.chip{padding:0 15px;border:1px solid var(--line);background:var(--bg);border-radius:999px;font-weight:500}
+.chip[aria-pressed=true]{background:var(--g);border-color:var(--g);color:#fff}
+.link{color:var(--pick);font-weight:600;text-decoration:underline;text-underline-offset:4px;padding:0 4px;justify-self:start}
+.spin{position:absolute;inset:0;display:grid;place-items:center;background:light-dark(rgba(225,231,224,.6),rgba(10,17,15,.6));border-radius:12px}
+.spin::after,.wait::before{content:"";width:34px;height:34px;border-radius:50%;border:4px solid var(--pick);border-top-color:transparent;animation:sp .8s linear infinite}
+@keyframes sp{to{transform:rotate(1turn)}}
+#bDone{display:none}
+@media(max-width:800px){
+  main{padding-inline:max(14px,env(safe-area-inset-left));gap:12px}
+  .tabs{display:grid;grid-template-columns:1fr 1fr;background:var(--card);border-radius:12px;padding:4px}
+  .tabs button{font-weight:600;border-radius:9px;color:var(--mute)}.tabs button[aria-pressed=true]{background:var(--g);color:#fff}
+  .panes{grid-template-columns:minmax(0,1fr)}
+  .panes[data-tab=res] .p-ed,.panes[data-tab=ed] .p-res{display:none}
+  .pane h2{display:none}.pane{padding:12px}.view{padding:26px 22px}.p-res .view{padding:12px}
+  .tools{width:100%;flex-wrap:nowrap}.tools .tb{flex:1;white-space:nowrap}.chips{display:grid;grid-template-columns:repeat(4,auto);gap:6px}.chip{padding:0 4px;font-size:15px;white-space:nowrap}
+  #ed,#res{max-height:46vh;max-height:46dvh}
+  #bDone{display:inline-flex}
+}
+</style>
+<main id="work" hidden>
+  <div class="tabs" id="tabs" role="group" aria-label="Xem">
+    <button data-t="res">Kết quả</button><button data-t="ed">Chỉnh khung cắt</button>
+  </div>
+  <div class="panes" id="panes" data-tab="res">
+    <section class="pane p-ed">
+      <div class="ph"><h2>Khung cắt</h2>
+        <div class="tools">
+          <button class="tb" id="bAuto"><svg class="i" viewBox="0 0 24 24"><path d="M4 20 14 10M15 3v3M18.5 5.5l-2 2M21 9h-3M12 6V4M9 7.5 7.5 6"/></svg>Tự tìm mép</button>
+          <button class="tb" id="bFull"><svg class="i" viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>Lấy toàn ảnh</button>
+        </div>
+      </div>
+      <div class="view"><div class="stage" id="stage">
+        <canvas id="ed" width="4" height="3"></canvas>
+        <svg viewBox="0 0 1 1" preserveAspectRatio="none" aria-hidden="true">
+          <path id="shade" fill="rgba(0,0,0,.45)" fill-rule="evenodd" d=""/>
+          <polygon id="poly" fill="none" stroke="#e6f5c8" stroke-width="2.5" vector-effect="non-scaling-stroke" points=""/>
+        </svg>
+        <button class="h" aria-label="Góc trên trái"></button><button class="h" aria-label="Góc trên phải"></button>
+        <button class="h" aria-label="Góc dưới phải"></button><button class="h" aria-label="Góc dưới trái"></button>
+        <canvas id="loupe" width="240" height="240" hidden></canvas>
+      </div></div>
+      <p class="hint" id="hint"></p>
+      <button class="btn lime" id="bDone">Xong, xem kết quả</button>
+    </section>
+    <section class="pane p-res">
+      <div class="ph"><h2>Kết quả</h2>
+        <div class="tools">
+          <button class="tb" id="bRotL" aria-label="Xoay trái"><svg class="i" viewBox="0 0 24 24"><path d="M3 4v5h5"/><path d="M3.5 9A9 9 0 1 1 5 17"/></svg></button>
+          <button class="tb" id="bRotR" aria-label="Xoay phải"><svg class="i" viewBox="0 0 24 24"><path d="M21 4v5h-5"/><path d="M20.5 9A9 9 0 1 0 19 17"/></svg></button>
+          <button class="tb del" id="bDel"><svg class="i" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></svg>Xóa trang</button>
+        </div>
+      </div>
+      <div class="view"><canvas id="res" width="4" height="3"></canvas><div class="spin" id="spin" hidden></div></div>
+      <div class="chips" id="chips" role="group" aria-label="Chế độ màu">
+        <button class="chip" data-m="color">Màu</button><button class="chip" data-m="gray">Xám</button>
+        <button class="chip" data-m="bw">Đen trắng</button><button class="chip" data-m="orig">Ảnh gốc</button>
+      </div>
+      <button class="link" id="bAll" hidden>Dùng chế độ này cho mọi trang</button>
+      <p class="hint" id="dims"></p>
+    </section>
+  </div>
+
+<style>
+.strip{display:flex;gap:12px;overflow-x:auto;scroll-snap-type:x proximity;padding:4px 4px 10px;margin:0 -4px}
+.pg{flex:none;scroll-snap-align:center;display:grid;gap:6px;justify-items:center}
+.th{position:relative;padding:0;width:96px;height:130px;border-radius:10px;background:var(--card);display:grid;place-items:center}
+.th img{max-width:84px;max-height:118px;display:block;box-shadow:0 2px 8px rgba(0,0,0,.2)}
+.pg.on .th{outline:3px solid var(--pick)}
+.n{position:absolute;left:5px;top:5px;background:var(--g);color:#fff;font-size:14px;font-weight:600;line-height:1;padding:5px 8px;border-radius:6px}
+.bad{position:absolute;right:5px;top:5px;background:var(--coral);color:#fff;font-weight:700;line-height:1;font-size:14px;padding:5px 9px;border-radius:6px}
+.mv{display:flex;gap:4px}.mv button{width:46px;font-size:24px;line-height:1;border:1px solid var(--line)}
+</style>
+  <section>
+    <div class="ph" style="margin-bottom:8px"><h2 id="count"></h2></div>
+    <div class="strip" id="strip"></div>
+  </section>
+</main>
+
+<style>
+.bar{position:fixed;inset:auto 0 0 0;background:var(--g);z-index:5;padding:10px max(14px,env(safe-area-inset-right)) calc(10px + env(safe-area-inset-bottom)) max(14px,env(safe-area-inset-left))}
+.bar .in{max-width:1200px;margin:0 auto;display:flex;gap:10px}
+.bar #save{margin-left:auto;min-width:220px}
+@media(max-width:800px){.bar .btn{flex:1;flex-direction:column;padding:6px 4px;min-width:0!important;gap:2px;font-size:15px;line-height:1.3;min-height:60px;white-space:nowrap}}
+.toast{position:fixed;left:50%;bottom:calc(88px + env(safe-area-inset-bottom));transform:translateX(-50%);background:#10201c;color:#fff;border:1px solid #37504a;padding:10px 16px;border-radius:12px;display:flex;gap:10px;align-items:center;z-index:30;width:max-content;max-width:min(92vw,520px);box-shadow:0 8px 30px rgba(0,0,0,.35)}
+.toast button{color:var(--lime);font-weight:600;padding:0 8px;white-space:nowrap}
+.sheet{position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:20;display:grid;align-items:end;justify-items:center}
+.box{background:var(--bg);border-radius:20px 20px 0 0;max-width:560px;width:100%;max-height:92vh;max-height:92dvh;overflow:auto;padding:20px 20px calc(20px + env(safe-area-inset-bottom));display:grid;gap:16px}
+@media(min-width:801px){.sheet{align-items:center}.box{border-radius:20px}}
+.f{display:grid;gap:6px}.f>span{font-weight:600;font-size:15px}
+.f input{font-size:17px;min-height:50px;border-radius:12px;border:1px solid var(--line);background:var(--card);padding:0 14px;width:100%}
+.seg{display:flex;background:var(--card);border-radius:12px;padding:4px;gap:4px}
+.seg button{flex:1;font-weight:600;border-radius:9px;color:var(--mute);padding:0 6px;line-height:1.2}
+.seg button[aria-pressed=true]{background:var(--g);color:#fff}
+.go2{display:grid;gap:10px;position:sticky;bottom:calc(-20px - env(safe-area-inset-bottom));background:var(--bg);padding:10px 0 calc(14px + env(safe-area-inset-bottom));margin-bottom:calc(-14px - env(safe-area-inset-bottom))}.go2 .btn{min-height:56px;font-size:17px}
+.wait{display:flex;align-items:center;gap:10px;min-height:28px}.wait::before{width:20px;height:20px;border-width:3px;display:none}.wait.on::before{display:block}
+.imgs{display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:12px}.imgs img{width:100%;display:block;box-shadow:0 2px 10px rgba(0,0,0,.25)}
+.box ol{margin:0;padding-left:22px;display:grid;gap:10px;font-size:17px}
+</style>
+<footer class="bar" id="bar" hidden><div class="in">
+  <button class="btn lime" id="bCam2"><svg class="i" viewBox="0 0 24 24"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg>Chụp thêm</button>
+  <button class="btn ghost" id="bUp2"><svg class="i" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m4 17 5-5 4 4 3-3 4 4"/></svg>Thêm ảnh</button>
+  <button class="btn coral" id="save"><svg class="i" viewBox="0 0 24 24"><path d="M12 4v11M7 10l5 5 5-5M4 20h16"/></svg>Lưu, gửi</button>
+</div></footer>
+
+<div class="sheet" id="ex" role="dialog" aria-modal="true" aria-labelledby="exT" hidden><div class="box">
+  <div class="ph"><h2 id="exT">Lưu, gửi tài liệu</h2><button class="tb" data-close>Đóng</button></div>
+  <label class="f"><span>Tên tệp</span><input id="name" autocomplete="off" spellcheck="false" enterkeyhint="done"></label>
+  <div class="f"><span>Định dạng</span><div class="seg" data-o="fmt"><button data-v="pdf">PDF</button><button data-v="jpg">Ảnh JPG</button><button data-v="png">Ảnh PNG</button></div></div>
+  <div class="f" id="fRange"><span>Trang</span><div class="seg" data-o="range"><button data-v="all">Tất cả</button><button data-v="one">Chỉ trang đang xem</button></div></div>
+  <div class="f" id="fQ"><span>Dung lượng</span><div class="seg" data-o="q"><button data-v="hi">Rõ nét</button><button data-v="lo">Nhẹ, dễ gửi</button></div></div>
+  <div class="f" id="fSize"><span>Khổ trang PDF</span><div class="seg" data-o="size"><button data-v="a4">A4</button><button data-v="fit">Vừa theo ảnh</button></div></div>
+  <p class="hint wait" id="exInfo" role="status"></p>
+  <div class="go2">
+    <button class="btn coral" id="bShare" hidden><svg class="i" viewBox="0 0 24 24"><path d="M12 15V3M8 7l4-4 4 4M6 11H4v10h16V11h-2"/></svg>Gửi qua Zalo, email…</button>
+    <button class="btn plain" id="bDl"><svg class="i" viewBox="0 0 24 24"><path d="M12 4v11M7 10l5 5 5-5M4 20h16"/></svg>Lưu về máy</button>
+  </div>
+  <div class="imgs" id="exImgs" hidden></div>
+</div></div>
+
+<div class="sheet" id="ios" role="dialog" aria-modal="true" aria-labelledby="iosT" hidden><div class="box">
+  <div class="ph"><h2 id="iosT">Cài ra màn hình chính</h2><button class="tb" data-close>Đóng</button></div>
+  <ol id="iosL"></ol>
+</div></div>
+
+<style>
+.cam{position:fixed;inset:0;background:#000;color:#fff;z-index:15;display:grid;grid-template-rows:auto minmax(0,1fr) auto}
+.cam .ct,.cam .cb{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 16px}
+.cam .ct{padding-top:calc(10px + env(safe-area-inset-top))}.cam .cb{padding:14px 20px calc(18px + env(safe-area-inset-bottom));display:grid;grid-template-columns:1fr auto 1fr}
+.cam .ct button{border:1px solid rgba(255,255,255,.4);padding:0 14px;font-weight:600;font-size:15px}
+.cam .ct button[aria-pressed=true]{background:var(--lime);color:var(--g);border-color:var(--lime)}
+.vw{position:relative;display:grid;place-items:center;overflow:hidden}
+.vf{position:relative;line-height:0;max-width:100%;max-height:100%}
+.vf video{display:block;max-width:100vw;width:100%;height:100%}
+.vf svg{position:absolute;inset:0;width:100%;height:100%;overflow:visible}
+.vf .fl{position:absolute;inset:0;background:#fff;opacity:0;pointer-events:none}.vf .fl.go{animation:fl .35s}
+@keyframes fl{0%{opacity:.85}100%{opacity:0}}
+.tip{position:absolute;left:50%;bottom:14px;transform:translateX(-50%);background:rgba(0,0,0,.65);padding:8px 16px;border-radius:999px;white-space:nowrap;max-width:94vw;overflow:hidden;text-overflow:ellipsis;font-weight:500}
+#shot{width:76px;height:76px;border-radius:50%;background:#fff;box-shadow:0 0 0 4px #000,0 0 0 8px #fff;margin:8px}
+#shot:active{background:var(--lime)}
+#camLast{justify-self:start;position:relative;width:56px;height:72px;padding:0;border:1px solid rgba(255,255,255,.5);border-radius:8px;display:grid;place-items:center;font-size:20px;font-weight:700;background:#222 center/cover}
+#camLast span{position:absolute;right:-10px;top:-10px;min-width:28px;height:28px;line-height:28px;border-radius:14px;background:var(--coral);font-size:15px;text-align:center;padding:0 7px}
+#camOk{justify-self:end}
+</style>
+<div class="cam" id="cam" role="dialog" aria-modal="true" aria-label="Chụp tài liệu" hidden>
+  <div class="ct">
+    <button id="camX">Đóng</button>
+    <div style="display:flex;gap:8px"><button id="camTorch" aria-pressed="false" hidden>Đèn</button><button id="camAuto" aria-pressed="true">Tự chụp</button></div>
+  </div>
+  <div class="vw" id="vw"><div class="vf" id="vf"><video id="vid" playsinline muted autoplay></video>
+    <svg viewBox="0 0 1 1" preserveAspectRatio="none" aria-hidden="true"><polygon id="live" fill="rgba(230,245,200,.18)" stroke="#e6f5c8" stroke-width="4" vector-effect="non-scaling-stroke" points=""/></svg><div class="fl" id="fl"></div></div>
+    <div class="tip" id="tip" role="status"></div></div>
+  <div class="cb"><button id="camLast" aria-label="Các trang đã chụp" disabled></button><button id="shot" aria-label="Chụp"></button><button class="btn lime" id="camOk">Xong</button></div>
+</div>
+
+<div class="toast" id="toast" role="status" hidden><span id="toastT"></span><button id="toastB" hidden></button></div>
+<input type="file" id="fCam" accept="image/*" capture="environment" hidden>
+<input type="file" id="fUp" accept="image/*,.heic,.heif" multiple hidden>
+
+<script src="core.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
