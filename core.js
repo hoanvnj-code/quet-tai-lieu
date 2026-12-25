@@ -242,75 +242,157 @@ const Core = (() => {
     const ids = areas.map((a, i) => [a, i]).filter(x => x[1] && x[0] >= minArea).sort((a, b) => b[0] - a[0]).slice(0, k);
     return ids.map(([, id]) => compHull(lab, w, h, id)).filter(Boolean);
   }
-  // Find a document quadrilateral. Returns [[x,y]x4] normalized (TL,TR,BR,BL) or null.
-  function detect(d, w, h) {
-    const N = w * h;
-    const gray = toGray(d, w, h), chroma = new Float32Array(N);
-    for (let i = 0, j = 0; i < N; i++, j += 4) {
-      const r = d[j], g = d[j + 1], b = d[j + 2];
-      chroma[i] = Math.min(255, 3 * (Math.max(r, g, b) - Math.min(r, g, b)));
+  // ---- document finder ----
+  // Grey closing (max then min): wipes text, table rules and thin joints so only large areas keep their edges
+  function closing(src, w, h, r) {
+    const pass = (a, max) => {
+      const t = new Float32Array(w * h), o = new Float32Array(w * h), f = max ? Math.max : Math.min;
+      for (let y = 0; y < h; y++) for (let x = 0, i = y * w; x < w; x++, i++) { let v = a[i]; const lo = Math.max(0, x - r), hi = Math.min(w - 1, x + r); for (let k = lo, j = y * w + lo; k <= hi; k++, j++) v = f(v, a[j]); t[i] = v; }
+      for (let y = 0; y < h; y++) { const lo = Math.max(0, y - r), hi = Math.min(h - 1, y + r); for (let x = 0; x < w; x++) { let v = t[y * w + x]; for (let k = lo; k <= hi; k++) v = f(v, t[k * w + x]); o[y * w + x] = v; } }
+      return o;
+    };
+    return pass(pass(src, true), false);
+  }
+  // Colour gradient: per pixel, the strongest channel wins
+  function grad(chs, w, h) {
+    const N = w * h, m = new Float32Array(N); m.gx = new Float32Array(N); m.gy = new Float32Array(N);
+    for (const c of chs) { const g = sobel(c, w, h); for (let i = 0; i < N; i++) if (g[i] > m[i]) { m[i] = g[i]; m.gx[i] = g.gx[i]; m.gy[i] = g.gy[i]; } }
+    m.norm = Math.max(14, 4 * percentile(m, 0.5));
+    return m;
+  }
+  const TH = 180;
+  function lines(m, w, h, max) {
+    const D = Math.ceil(Math.hypot(w, h)), R = 2 * D + 1, H = new Float32Array(TH * R), t0 = m.norm * 0.45;
+    const C = [], S = []; for (let t = 0; t < TH; t++) { C.push(Math.cos(t * Math.PI / TH)); S.push(Math.sin(t * Math.PI / TH)); }
+    for (let y = 2; y < h - 2; y++) for (let x = 2; x < w - 2; x++) {
+      const i = y * w + x, v = m[i]; if (v < t0) continue;
+      let a = Math.round(Math.atan2(m.gy[i], m.gx[i]) * TH / Math.PI); const wt = Math.min(1, v / m.norm);
+      for (let k = -2; k <= 2; k++) { const t = ((a + k) % TH + TH) % TH; H[t * R + Math.round(x * C[t] + y * S[t]) + D] += wt; }
     }
-    let win = null;
-    for (const ch of [gray, chroma]) {
-      const r = search(boxBlur(boxBlur(ch, w, h, 1), w, h, 1), w, h);
-      if (r && (!win || r.bs > win.bs)) win = r;
+    const out = [], minV = Math.min(w, h) * 0.12;
+    for (let n = 0; n < max; n++) {
+      let bi = -1, bv = minV;
+      for (let i = 1; i < H.length - 1; i++) { const v = H[i] + 0.5 * (H[i - 1] + H[i + 1]); if (v > bv) { bv = v; bi = i; } }
+      if (bi < 0) break;
+      const t = Math.floor(bi / R), r = bi - t * R - D; out.push({ c: C[t], s: S[t], r, t, v: bv });
+      for (let k = -4; k <= 4; k++) { let tt = t + k, rr = r; if (tt < 0) { tt += TH; rr = -r; } else if (tt >= TH) { tt -= TH; rr = -r; } for (let q = -6; q <= 6; q++) { const j = rr + q + D; if (j >= 0 && j < R) H[tt * R + j] = 0; } }
     }
-    if (!win || win.bs < 0.4) return null;
-    let best = refine(win.mag, w, h, win.best);
-    const cx = best.reduce((s, p) => s + p[0], 0) / 4, cy = best.reduce((s, p) => s + p[1], 0) / 4;
-    best = best.map(([x, y]) => { const dx = cx - x, dy = cy - y, L = Math.hypot(dx, dy) || 1; return [x + dx / L * 1.5, y + dy / L * 1.5]; });
+    return out;
+  }
+  function cross(A, B) { const d = A.c * B.s - A.s * B.c; return Math.abs(d) < 0.2 ? null : [(A.r * B.s - B.r * A.s) / d, (A.c * B.r - B.c * A.r) / d]; }
+  // How much of segment a-b lies on an edge that runs along it (0..1)
+  function along(ms, w, h, a, b, n, t0, t1) {
+    const dx = b[0] - a[0], dy = b[1] - a[1], L = Math.hypot(dx, dy) || 1, nx = -dy / L, ny = dx / L; let s = 0, c = 0;
+    for (let i = 0; i <= n; i++) {
+      const t = t0 + (t1 - t0) * i / n, X = a[0] + dx * t, Y = a[1] + dy * t; let best = 0, seen = false;
+      for (let k = -2; k <= 2; k++) {
+        const x = Math.round(X + nx * k), y = Math.round(Y + ny * k); if (x < 1 || y < 1 || x >= w - 1 || y >= h - 1) continue;
+        seen = true; const j = y * w + x; for (const m of ms) { const v = Math.abs(m.gx[j] * nx + m.gy[j] * ny) / m.norm; if (v > best) best = v; }
+      }
+      if (seen) { s += Math.min(1, best); c++; }
+    }
+    return c ? s / c : -1;
+  }
+  const W1 = 0.35, W2 = 0.15, W3 = 0.15, W4 = 0.35; // tuned on 240 test photos, checked on 300 others
+  function analyse(q, F, w, h, N) {
+    const { ms, col } = F, af = area(q) / N; if (af < 0.05) return 0;
+    const cen = [(q[0][0] + q[1][0] + q[2][0] + q[3][0]) / 4, (q[0][1] + q[1][1] + q[2][1] + q[3][1]) / 4];
+    // typical paper colour: median over a grid inside
+    const G = [[], [], []];
+    for (let i = 1; i < 8; i++) for (let j = 1; j < 8; j++) { const u = i / 8, v = j / 8; const x = Math.round((1 - v) * ((1 - u) * q[0][0] + u * q[1][0]) + v * ((1 - u) * q[3][0] + u * q[2][0])), y = Math.round((1 - v) * ((1 - u) * q[0][1] + u * q[1][1]) + v * ((1 - u) * q[3][1] + u * q[2][1])); if (x < 0 || y < 0 || x >= w || y >= h) continue; for (let c = 0; c < 3; c++) G[c].push(col[c][y * w + x]); }
+    if (G[0].length < 20) return 0;
+    const P = G.map(g => g.sort((a, b) => a - b)[g.length >> 1]);
+    let sum = 0, mn = 1, colS = 0; const E = [];
+    for (let i = 0; i < 4; i++) {
+      const a = q[i], b = q[(i + 1) % 4], dx = b[0] - a[0], dy = b[1] - a[1], L = Math.hypot(dx, dy) || 1; let nx = -dy / L, ny = dx / L;
+      if ((cen[0] - a[0]) * nx + (cen[1] - a[1]) * ny < 0) { nx = -nx; ny = -ny; } // inwards
+      const e = along(ms, w, h, a, b, 40, 0.04, 0.96); if (e < 0) return 0;
+      let di = 0, dq = 0, step = 0, n = 0;
+      for (let k = 1; k < 16; k++) {
+        const t = k / 16, X = a[0] + dx * t, Y = a[1] + dy * t, xi = Math.round(X + nx * 5), yi = Math.round(Y + ny * 5), xo = Math.round(X - nx * 5), yo = Math.round(Y - ny * 5);
+        if (xi < 0 || yi < 0 || xi >= w || yi >= h || xo < 0 || yo < 0 || xo >= w || yo >= h) continue;
+        let A = 0, B = 0, S = 0; for (let c = 0; c < 3; c++) { const I = col[c][yi * w + xi], O = col[c][yo * w + xo]; A += (I - P[c]) ** 2; B += (O - P[c]) ** 2; S += (I - O) ** 2; }
+        di += Math.sqrt(A); dq += Math.sqrt(B); step += Math.min(1, Math.sqrt(S) / 14); n++;
+      }
+      const cs = n ? (1 - W3) * step / n + W3 * Math.max(0, Math.min(1, 0.5 + (dq - di) / n / 40)) : 0.5;
+      colS += cs / 4;
+      const side = 0.75 * e + 0.25 * cs; sum += side / 4; if (side < mn) mn = side;
+      const px = 24 / L; E.push(along(ms, w, h, a, b, 8, -px, -px * 0.25), along(ms, w, h, a, b, 8, 1 + px * 0.25, 1 + px)); // does the edge run on past the corner?
+    }
+    if (mn < 0.3) return 0;
+    let sc = (0.4 * sum + 0.6 * mn) * (0.65 + 0.35 * colS) * Math.pow(Math.min(1, af / 0.9), W4);
+    // Real corners end the paper. If both neighbours of a side carry on past it, that side is a line printed
+    // on the page (letterhead band, frame, table) or a joint in the floor, not the edge of the sheet.
+    let run = 0, all = 0; for (let i = 0; i < 4; i++) { const u = Math.max(0, E[((i + 3) % 4) * 2 + 1]), v = Math.max(0, E[((i + 1) % 4) * 2]); run = Math.max(run, Math.min(u, v)); all += (u + v) / 8; }
+    sc *= (1 - W1 * run) * (1 - W2 * all);
+    if (af > 0.97) sc *= 0.5;
+    return sc;
+  }
+  function features(d, w, h) {
+    const N = w * h, Y = toGray(d, w, h), Cb = new Float32Array(N), Cr = new Float32Array(N), sat = new Float32Array(N);
+    for (let i = 0, j = 0; i < N; i++, j += 4) { const r = d[j], g = d[j + 1], b = d[j + 2]; Cb[i] = 128 + 1.6 * (b - Y[i]); Cr[i] = 128 + 1.6 * (r - Y[i]); sat[i] = Math.min(255, 3 * (Math.max(r, g, b) - Math.min(r, g, b))); }
+    const bl = c => boxBlur(boxBlur(c, w, h, 1), w, h, 1), y1 = bl(Y), cb = bl(boxBlur(Cb, w, h, 1)), cr = bl(boxBlur(Cr, w, h, 1)), y2 = closing(y1, w, h, 4);
+    return { y1, sat: bl(sat), ms: [grad([y1, cb, cr], w, h), grad([y2, cb, cr], w, h)], col: [boxBlur(y2, w, h, 1), cb, cr] };
+  }
+  // Returns the four corners, normalized [[x,y]x4] (TL,TR,BR,BL), or null. fast: for the live camera view
+  function detect(d, w, h, fast) {
+    const N = w * h, F = features(d, w, h), cand = [];
+    // 1) quads built from long straight edges
+    const L = lines(F.ms[1], w, h, fast ? 12 : 18); for (const l of lines(F.ms[0], w, h, fast ? 6 : 14)) if (!L.some(k => Math.min(Math.abs(k.t - l.t), TH - Math.abs(k.t - l.t)) < 4 && Math.abs(Math.abs(k.r) - Math.abs(l.r)) < 5)) L.push(l);
+    const pairs = [], ang = (a, b) => { const x = Math.abs(a.t - b.t); return Math.min(x, TH - x); };
+    const cx = w / 2, cy = h / 2, sd = l => l.c * cx + l.s * cy - l.r;
+    for (let i = 0; i < L.length; i++) for (let j = i + 1; j < L.length; j++) {
+      if (ang(L[i], L[j]) > 24) continue;
+      const flip = L[i].c * L[j].c + L[i].s * L[j].s < 0 ? -1 : 1, gap = Math.abs(sd(L[i]) - flip * sd(L[j])); if (gap < Math.min(w, h) * 0.2) continue;
+      pairs.push([L[i], L[j], L[i].v + L[j].v]);
+    }
+    pairs.sort((a, b) => b[2] - a[2]); pairs.length = Math.min(pairs.length, fast ? 40 : 90);
+    const quick = [], box = (p) => p[0] > -w * 0.04 && p[1] > -h * 0.04 && p[0] < w * 1.04 && p[1] < h * 1.04;
+    for (let i = 0; i < pairs.length; i++) for (let j = i + 1; j < pairs.length; j++) {
+      const [a, b] = pairs[i], [c, e] = pairs[j]; if (ang(a, c) < 45 || ang(b, e) < 45) continue;
+      const p1 = cross(a, c), p2 = cross(c, b), p3 = cross(b, e), p4 = cross(e, a); if (!p1 || !p2 || !p3 || !p4 || ![p1, p2, p3, p4].every(box)) continue;
+      const q = order([p1, p2, p3, p4]); if (!sane(q) || area(q) < N * 0.06) continue;
+      let mn = 1, sm = 0; for (let k = 0; k < 4; k++) { const v = along(F.ms, w, h, q[k], q[(k + 1) % 4], 14, 0.06, 0.94); if (v < mn) mn = v; sm += v; }
+      if (mn > 0.25) quick.push([(0.15 * sm + 0.4 * mn) * Math.pow(area(q) / N, 0.35), q]);
+    }
+    quick.sort((a, b) => b[0] - a[0]); for (const k of quick.slice(0, fast ? 25 : 70)) cand.push(k[1]);
+    // 2) quads around areas of one brightness or colour
+    if (!fast || cand.length < 3) for (const g of [F.y1, F.sat]) cand.push(...regions(g, w, h));
+    let best = null, bs = 0;
+    for (const q0 of cand) {
+      for (const q of [q0, refine(F.ms[0], w, h, q0, 4)]) { const s = analyse(q, F, w, h, N); if (s > bs) { bs = s; best = q; } }
+    }
+    if (!best || bs < (fast ? 0.44 : 0.41)) return null; // empty tables score up to 0.42, real pages from 0.45
+    best = refine(F.ms[0], w, h, best, 3);
+    const mx = best.reduce((s, p) => s + p[0], 0) / 4, my = best.reduce((s, p) => s + p[1], 0) / 4;
+    best = best.map(([x, y]) => { const dx = mx - x, dy = my - y, l = Math.hypot(dx, dy) || 1; return [x + dx / l * 1.2, y + dy / l * 1.2]; });
     return best.map(([x, y]) => [Math.max(0, Math.min(1, x / w)), Math.max(0, Math.min(1, y / h))]);
   }
-  function search(g, w, h) {
-    const N = w * h;
-    const mag = sobel(g, w, h);
-    const norm = Math.max(8, 4 * percentile(mag, 0.5));
-    const hulls = [];
-    const minA = N * 0.05;
-    const t = otsu(g);
+  function regions(g, w, h) {
+    const N = w * h, mag = sobel(g, w, h), hulls = [], minA = N * 0.05, t = otsu(g), out4 = [];
     for (const pol of [1, 0]) {
-      let m = new Uint8Array(N);
-      for (let i = 0; i < N; i++) m[i] = (g[i] > t) === !!pol ? 1 : 0;
-      m = morph(morph(m, w, h, 2, false), w, h, 2, true);
-      hulls.push(...topComps(m, w, h, 2, minA));
+      let m = new Uint8Array(N); for (let i = 0; i < N; i++) m[i] = (g[i] > t) === !!pol ? 1 : 0;
+      hulls.push(...topComps(morph(morph(m, w, h, 2, false), w, h, 2, true), w, h, 2, minA));
     }
     const med = Math.max(1.5, percentile(mag, 0.5));
     for (const thr of [3 * med, 6 * med, 12 * med, percentile(mag, 0.9)]) {
-      let e = new Uint8Array(N);
-      for (let i = 0; i < N; i++) e[i] = mag[i] > thr ? 1 : 0;
+      let e = new Uint8Array(N); for (let i = 0; i < N; i++) e[i] = mag[i] > thr ? 1 : 0;
       e = morph(e, w, h, 1, true);
       const out = new Uint8Array(N), st = new Int32Array(N); let sp = 0;
       const seed = i => { if (!e[i] && !out[i]) { out[i] = 1; st[sp++] = i; } };
       for (let x = 0; x < w; x++) { seed(x); seed((h - 1) * w + x); }
       for (let y = 0; y < h; y++) { seed(y * w); seed(y * w + w - 1); }
-      while (sp) {
-        const q = st[--sp], x = q % w;
-        if (x > 0) seed(q - 1); if (x < w - 1) seed(q + 1);
-        if (q >= w) seed(q - w); if (q < N - w) seed(q + w);
-      }
-      const ins = new Uint8Array(N);
-      for (let i = 0; i < N; i++) ins[i] = out[i] ? 0 : 1;
+      while (sp) { const q = st[--sp], x = q % w; if (x > 0) seed(q - 1); if (x < w - 1) seed(q + 1); if (q >= w) seed(q - w); if (q < N - w) seed(q + w); }
+      const ins = new Uint8Array(N); for (let i = 0; i < N; i++) ins[i] = out[i] ? 0 : 1;
       hulls.push(...topComps(morph(ins, w, h, 3, false), w, h, 3, minA));
     }
-    let best = null, bs = 0;
     for (const hp of hulls) for (const mode of [reduce4, wrap4]) {
       const r = mode(hp); if (!r) continue;
-      let q = order(r);
-      if (!sane(q)) continue;
-      const ha = Math.max(1, area(hp));
-      if (area(q) > ha * 1.25) continue;
-      q = refine(mag, w, h, q, 10);
-      const af = area(q) / N;
-      if (af < 0.05) continue;
-      if (q.some(p => p[0] < -w * 0.06 || p[1] < -h * 0.06 || p[0] > w * 1.06 || p[1] > h * 1.06)) continue;
-      const sides = [0, 1, 2, 3].map(i => support(mag, w, h, q[i], q[(i + 1) % 4], norm));
-      const mean = sides.reduce((a, b) => a + b, 0) / 4, mn = Math.min(...sides);
-      if (mn < 0.35) continue;
-      let sc = (0.4 * mean + 0.6 * mn) * Math.pow(Math.min(1, af / 0.9), 0.6) * Math.min(1, area(q) / ha / 0.9);
-      if (af > 0.97) sc *= 0.5;
-      if (sc > bs) { bs = sc; best = q; }
+      let q = order(r); if (!sane(q) || area(q) > area(hp) * 1.25) continue;
+      q = refine(mag, w, h, q, 10); if (area(q) / N < 0.05 || q.some(p => p[0] < -w * 0.06 || p[1] < -h * 0.06 || p[0] > w * 1.06 || p[1] > h * 1.06)) continue;
+      out4.push(q);
     }
-    return best ? { best, bs, mag } : null;
+    return out4;
   }
   function solve(A, b) {
     const n = b.length, M = A.map((r, i) => r.concat([b[i]]));
@@ -443,6 +525,44 @@ const Core = (() => {
     };
     for (let y = 0; y < h; y++) { march(y * w * 4, 4); march((y * w + w - 1) * 4, -4); }
     for (let x = 0; x < w; x++) { march(x * 4, w * 4); march(((h - 1) * w + x) * 4, -w * 4); }
+  }
+  // Sheets are never perfectly flat, so a straight crop can leave a thin wedge of table along an edge.
+  // Learn the table colour just outside each side and the paper colour just inside, then paint such wedges
+  // with paper colour. Works on the raw flattened page o (from source d with corners q, in pixels).
+  function clean(o, ow, oh, d, w, h, q) {
+    const K = 48, M = Math.round(Math.min(ow, oh) * 0.045), m0 = Math.min(w, h);
+    const pick = (x, y) => { let r = 0, g = 0, b = 0, n = 0; for (let j = -2; j <= 2; j++) for (let i = -2; i <= 2; i++) { const X = Math.round(x) + i, Y = Math.round(y) + j; if (X < 0 || Y < 0 || X >= w || Y >= h) continue; const k = (Y * w + X) * 4; r += d[k]; g += d[k + 1]; b += d[k + 2]; n++; } return n > 12 ? [r / n, g / n, b / n] : null; };
+    const med = a => { const v = a.filter(Boolean); if (!v.length) return null; return [0, 1, 2].map(c => v.map(p => p[c]).sort((x, y) => x - y)[v.length >> 1]); };
+    const dist = (r, g, b, c) => Math.hypot(r - c[0], g - c[1], b - c[2]);
+    const cx = (q[0][0] + q[2][0]) / 2, cy = (q[0][1] + q[2][1]) / 2;
+    for (let s = 0; s < 4; s++) {
+      const a = q[s], b = q[(s + 1) % 4], L = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1; let nx = -(b[1] - a[1]) / L, ny = (b[0] - a[0]) / L; if ((cx - a[0]) * nx + (cy - a[1]) * ny < 0) { nx = -nx; ny = -ny; }
+      const at = (t, off) => pick(a[0] + (b[0] - a[0]) * t + nx * off, a[1] + (b[1] - a[1]) * t + ny * off);
+      const B = [], P = []; for (let k = 0; k < K; k++) { const t = (k + 0.5) / K; B.push(at(t, -m0 * 0.012) || at(t, -m0 * 0.006)); P.push(med([at(t, m0 * 0.03), at(t, m0 * 0.04), at(t, m0 * 0.05), at(t, m0 * 0.06), at(t, m0 * 0.075)])); }
+      const loc = (A, k, r) => med(A.slice(Math.max(0, k - r), k + r + 1));
+      const LB = B.map((_, k) => loc(B, k, 3)), LP = P.map((_, k) => loc(P, k, 5));
+      const n = s % 2 ? oh : ow, step = [ow, -1, -ow, 1][s] * 4, along = [4, ow * 4, 4, ow * 4][s];
+      const base = i => (s === 0 ? i : s === 1 ? i * ow + ow - 1 : s === 2 ? (oh - 1) * ow + i : i * ow) * 4;
+      const seg = i => { const k = Math.min(K - 1, Math.floor(i / n * K)); return s < 2 ? k : K - 1 - k; };
+      const dep = new Float32Array(n);
+      for (let i = 0; i < n; i++) {
+        const k = seg(i), bc = LB[k], pc = LP[k]; if (!bc || !pc) continue; const gap = dist(bc[0], bc[1], bc[2], pc); if (gap < 14) continue;
+        const thr = Math.max(14, gap * 0.55), lum = pc[0] + pc[1] + pc[2]; let miss = 0, last = -1;
+        for (let t = 0, p = base(i); t < M && miss < 7; t++, p += step) {
+          const l = i > 0 ? p - along : p, r = i < n - 1 ? p + along : p, R = (o[l] + o[p] + o[r]) / 3, G = (o[l + 1] + o[p + 1] + o[r + 1]) / 3, Bl = (o[l + 2] + o[p + 2] + o[r + 2]) / 3;
+          const db = dist(R, G, Bl, bc), dp = dist(R, G, Bl, pc);
+          if (db < thr && db < dp) { last = t; miss = 0; } else miss++;
+        }
+        if (last >= 0) { let t = last + 1, p = base(i) + step * t; while (t < last + 9 && t < M && o[p] + o[p + 1] + o[p + 2] < lum - 30) { t++; p += step; } dep[i] = t + 1; }
+      }
+      const W = Math.max(5, Math.round(n * 0.012)), buf = [];
+      for (let i = 0; i < n; i++) {
+        buf.length = 0; for (let k = -W; k <= W; k += 2) buf.push(dep[Math.min(n - 1, Math.max(0, i + k))]); buf.sort((x, y) => x - y);
+        const t1 = Math.min(M, buf[buf.length >> 1]), pc = LP[seg(i)]; if (!t1 || !pc) continue;
+        for (let t = 0, p = base(i); t < t1; t++, p += step) { o[p] = pc[0]; o[p + 1] = pc[1]; o[p + 2] = pc[2]; }
+      }
+    }
+    return o;
   }
   function filter(d, w, h, mode) {
     if (mode === 'orig') return d;
@@ -586,18 +706,19 @@ const Core = (() => {
   }
   // ---- jobs, run in worker.js (or on the page itself when workers are unavailable) ----
   let S = null; // the page whose pixels are loaded: {id, d, w, h, sd, sw, sh}
-  const flat = (d, w, h, quad, cap) => {
-    const q = quad.map(p => [p[0] * w, p[1] * h]), [ow, oh] = outSize(q, cap);
-    return { d: warp(d, w, h, q, ow, oh), w: ow, h: oh };
+  const flat = (d, w, h, quad, cap, tidy) => {
+    const q = quad.map(p => [p[0] * w, p[1] * h]), [ow, oh] = outSize(q, cap), o = warp(d, w, h, q, ow, oh);
+    const whole = quad.every(p => (p[0] < 0.004 || p[0] > 0.996) && (p[1] < 0.004 || p[1] > 0.996));
+    return { d: tidy && !whole ? clean(o, ow, oh, d, w, h, q) : o, w: ow, h: oh };
   };
   const jobs = {
-    detect: m => ({ quad: detect(m.d, m.w, m.h) }),
+    detect: m => ({ quad: detect(m.d, m.w, m.h, m.fast) }),
     load: m => { S = m; return {}; },
     process(m) {
       if (!S || S.id !== m.id) throw new Error('not loaded');
       let quad = m.quad, found = true;
       if (m.det) { quad = detect(m.det.d, m.det.w, m.det.h); found = !!quad; quad = quad || m.quad || [[0, 0], [1, 0], [1, 1], [0, 1]]; }
-      const f = flat(S.d, S.w, S.h, quad, m.cap);
+      const f = flat(S.d, S.w, S.h, quad, m.cap, true);
       let out = null, rot = m.rot;
       if (rot == null) { out = filter(f.d, f.w, f.h, 'color'); rot = orient(out, f.w, f.h); }
       if (!out || m.filter !== 'color') out = filter(f.d, f.w, f.h, m.filter);

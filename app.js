@@ -4,9 +4,10 @@ const $ = s => document.querySelector(s), $$ = s => [...document.querySelectorAl
 const DET = 420, SMALL = 1100, MAXSRC = 3200, CAP = 2600;
 const FULL = () => [[0, 0], [1, 0], [1, 1], [0, 1]];
 const NAMES = { color: 'màu, nền trắng', gray: 'xám', bw: 'đen trắng', orig: 'ảnh gốc' };
+const iOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1), droid = /Android/.test(navigator.userAgent);
 const EMBED = !!window.claude; // running inside Claude: no camera, saving goes through Claude
 const ed = $('#ed'), res = $('#res'), loupe = $('#loupe'), poly = $('#poly'), shade = $('#shade'), strip = $('#strip');
-const handles = $$('.h');
+const handles = $$('.h'), sides = $$('.s');
 const store = { get(k, d) { try { return localStorage.getItem('scan.' + k) || d; } catch (e) { return d; } }, set(k, v) { try { localStorage.setItem('scan.' + k, v); } catch (e) {} } };
 const pick = (k, list) => { const v = store.get(k, list[0]); return list.includes(v) ? v : list[0]; };
 const opt = { fmt: pick('fmt', ['pdf', 'jpg', 'png']), size: pick('psize', ['a4', 'fit']), q: pick('q', ['hi', 'lo']), range: 'all' };
@@ -80,7 +81,7 @@ async function finish(p, r) {
 const detIn = c => { const t = fit(c, DET), d = px(t); drop(t); return { d: d.data, w: d.width, h: d.height }; };
 async function makePage(img, sample) {
   const id = uid++, src = fit(img, MAXSRC); drop(img);
-  const p = { id, filter: filterDef, sample: !!sample, src: await toBlob(src, 'image/jpeg', 0.92) };
+  const p = { id, filter: filterDef, sample: !!sample, src: await toBlob(src, 'image/jpeg', 0.92), sw: src.width, sh: src.height };
   const small = await load(id, src); drop(src);
   const det = detIn(small); drop(small);
   const r = await run('process', { id, quad: null, det, filter: p.filter, rot: null, cap: CAP });
@@ -161,6 +162,15 @@ async function addFiles(list) {
 
 // ---------- drawing ----------
 let edFor = 0, drawn = 0;
+// The crop frame is edited on the photo turned the way the page reads. view(): quad as seen there, unview(): back to photo.
+const toV = ([x, y], r) => r === 1 ? [1 - y, x] : r === 2 ? [1 - x, 1 - y] : r === 3 ? [y, 1 - x] : [x, y];
+const view = p => [0, 1, 2, 3].map(j => toV(p.quad[(j - p.rot + 4) % 4], p.rot));
+const unview = (p, V) => { V.forEach((v, j) => { p.quad[(j - p.rot + 4) % 4] = toV(v, (4 - p.rot) % 4); }); };
+function turn(c, r) {
+  if (!r) return c;
+  const o = r % 2 ? mk(c.height, c.width) : mk(c.width, c.height), x = o.getContext('2d');
+  x.translate(o.width / 2, o.height / 2); x.rotate(r * Math.PI / 2); x.drawImage(c, -c.width / 2, -c.height / 2); drop(c); return o;
+}
 function tab(t) { $('#panes').dataset.tab = t; $$('#tabs button').forEach(b => b.setAttribute('aria-pressed', b.dataset.t === t)); }
 function show() {
   const has = pages.length > 0;
@@ -172,17 +182,17 @@ function show() {
 }
 function info() {
   const p = pages[cur], h = $('#hint');
-  h.textContent = p.found ? 'Kéo 4 chấm tròn nếu khung chưa khớp mép giấy.' : 'Chưa thấy rõ mép giấy. Anh/chị kéo 4 chấm tròn về 4 góc tờ giấy.';
+  h.textContent = p.found ? 'Chưa khớp mép giấy? Kéo thanh ở giữa cạnh để dời cả cạnh, kéo chấm tròn để chỉnh từng góc.' : 'Chưa thấy rõ mép giấy. Anh/chị kéo các thanh ở giữa cạnh và chấm tròn ở góc cho khớp tờ giấy.';
   h.classList.toggle('warn', !p.found);
   $$('.chip').forEach(c => c.setAttribute('aria-pressed', c.dataset.m === p.filter));
   $('#bAll').hidden = !pages.some(o => o.filter !== p.filter);
   $('#dims').textContent = `Trang ${cur + 1}/${pages.length}, ${NAMES[p.filter]}` + (p.sample ? '. Đây là ảnh mẫu, sẽ tự mất khi thêm ảnh thật.' : '');
 }
 async function drawEd() {
-  const p = pages[cur]; if (edFor === p.id) return;
-  edFor = p.id; ed.style.visibility = 'hidden';
-  const im = await decode(p.src); if (edFor !== p.id) return drop(im);
-  const c = fit(im, SMALL); drop(im); ed.width = c.width; ed.height = c.height; ed.getContext('2d').drawImage(c, 0, 0); drop(c); ed.style.visibility = '';
+  const p = pages[cur], key = p.id + ':' + p.rot; if (edFor === key) return;
+  edFor = key; ed.style.visibility = 'hidden';
+  const im = await decode(p.src); if (edFor !== key) return drop(im);
+  const c = turn(fit(im, SMALL), p.rot); drop(im); ed.width = c.width; ed.height = c.height; ed.getContext('2d').drawImage(c, 0, 0); drop(c); ed.style.visibility = '';
 }
 async function drawRes() {
   const p = pages[cur], b = p.out, t = ++drawn, im = await decode(b); if (t !== drawn) return drop(im);
@@ -190,8 +200,9 @@ async function drawRes() {
 }
 function put(im) { const s = Math.min(1, 1800 / Math.max(im.width, im.height)); res.width = Math.round(im.width * s); res.height = Math.round(im.height * s); const x = res.getContext('2d'); x.imageSmoothingQuality = 'high'; x.drawImage(im, 0, 0, res.width, res.height); }
 function place() {
-  const q = pages[cur].quad;
+  const p = pages[cur], q = view(p), W = p.rot % 2 ? p.sh || 3 : p.sw || 4, H = p.rot % 2 ? p.sw || 4 : p.sh || 3;
   handles.forEach((h, i) => { h.style.left = q[i][0] * 100 + '%'; h.style.top = q[i][1] * 100 + '%'; });
+  sides.forEach((h, i) => { const a = q[i], b = q[(i + 1) % 4]; h.style.left = (a[0] + b[0]) * 50 + '%'; h.style.top = (a[1] + b[1]) * 50 + '%'; h.style.transform = `rotate(${Math.atan2((b[1] - a[1]) * H, (b[0] - a[0]) * W)}rad)`; });
   const pts = q.map(p => p[0].toFixed(4) + ',' + p[1].toFixed(4));
   poly.setAttribute('points', pts.join(' ')); shade.setAttribute('d', 'M0,0H1V1H0Z M' + pts.join('L') + 'Z');
 }
@@ -205,7 +216,17 @@ function strips() {
 // ---------- corner dragging ----------
 let drag = -1, off = [0, 0], pv = false, pvAgain = false;
 const at = e => { const r = ed.getBoundingClientRect(); return [(e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height]; };
-function corner(i, x, y) { pages[cur].quad[i] = [Math.min(1, Math.max(0, x)), Math.min(1, Math.max(0, y))]; place(); preview(); }
+const lim = v => Math.min(1, Math.max(0, v));
+function corner(i, x, y) { const p = pages[cur], V = view(p); V[i] = [lim(x), lim(y)]; unview(p, V); place(); preview(); }
+// Slide side i of frame V by (dx, dy) screen pixels: its two corners glide along the neighbouring sides
+function slide(V, i, dx, dy) {
+  const r = ed.getBoundingClientRect(), P = V.map(v => [v[0] * r.width, v[1] * r.height]), a = P[i], b = P[(i + 1) % 4], p = P[(i + 3) % 4], n = P[(i + 2) % 4];
+  const L = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1, nx = -(b[1] - a[1]) / L, ny = (b[0] - a[0]) / L; let d = dx * nx + dy * ny;
+  const far = Math.min((p[0] - a[0]) * nx + (p[1] - a[1]) * ny, (n[0] - b[0]) * nx + (n[1] - b[1]) * ny); // normal points inwards
+  d = Math.min(d, far - Math.min(r.width, r.height) * 0.08);
+  const go = (c, o) => { const k = (o[0] - c[0]) * nx + (o[1] - c[1]) * ny || 1, t = d / k; return [lim((c[0] + (o[0] - c[0]) * t) / r.width), lim((c[1] + (o[1] - c[1]) * t) / r.height)]; };
+  const out = V.slice(); out[i] = go(a, p); out[(i + 1) % 4] = go(b, n); return out;
+}
 async function preview() {
   if (!res.offsetParent) return;
   if (pv) { pvAgain = true; return; }
@@ -221,14 +242,27 @@ function zoom(x, y) {
   loupe.hidden = false; loupe.classList.toggle('right', x < 0.5 && y < 0.5);
 }
 handles.forEach((h, i) => {
-  h.onpointerdown = e => { e.preventDefault(); drag = i; h.setPointerCapture(e.pointerId); h.classList.add('act'); const [x, y] = at(e), q = pages[cur].quad[i]; off = [q[0] - x, q[1] - y]; zoom(q[0], q[1]); };
-  h.onpointermove = e => { if (drag !== i) return; const [x, y] = at(e); corner(i, x + off[0], y + off[1]); zoom(...pages[cur].quad[i]); };
+  h.onpointerdown = e => { e.preventDefault(); drag = i; h.setPointerCapture(e.pointerId); h.classList.add('act'); const [x, y] = at(e), q = view(pages[cur])[i]; off = [q[0] - x, q[1] - y]; zoom(q[0], q[1]); };
+  h.onpointermove = e => { if (drag !== i) return; const [x, y] = at(e); corner(i, x + off[0], y + off[1]); zoom(...view(pages[cur])[i]); };
   h.onpointerup = h.onpointercancel = () => { if (drag !== i) return; drag = -1; h.classList.remove('act'); loupe.hidden = true; act({}, p => { p.found = true; }); };
   let kT = 0;
   h.onkeydown = e => {
     const d = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key]; if (!d) return;
-    e.preventDefault(); const s = e.shiftKey ? 0.02 : 0.004, q = pages[cur].quad[i]; corner(i, q[0] + d[0] * s, q[1] + d[1] * s);
+    e.preventDefault(); const s = e.shiftKey ? 0.02 : 0.004, q = view(pages[cur])[i]; corner(i, q[0] + d[0] * s, q[1] + d[1] * s);
     clearTimeout(kT); kT = setTimeout(() => act({}, p => { p.found = true; }), 400);
+  };
+});
+
+sides.forEach((h, i) => {
+  let from = null, V0 = null, kT = 0;
+  const move = V => { const p = pages[cur]; unview(p, V); place(); preview(); };
+  const mid = () => { const V = view(pages[cur]), b = V[(i + 1) % 4]; zoom((V[i][0] + b[0]) / 2, (V[i][1] + b[1]) / 2); };
+  h.onpointerdown = e => { e.preventDefault(); drag = 4 + i; from = [e.clientX, e.clientY]; V0 = view(pages[cur]); h.setPointerCapture(e.pointerId); h.classList.add('act'); mid(); };
+  h.onpointermove = e => { if (drag !== 4 + i) return; move(slide(V0, i, e.clientX - from[0], e.clientY - from[1])); mid(); };
+  h.onpointerup = h.onpointercancel = () => { if (drag !== 4 + i) return; drag = -1; h.classList.remove('act'); loupe.hidden = true; act({}, p => { p.found = true; }); };
+  h.onkeydown = e => {
+    const d = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key]; if (!d) return;
+    e.preventDefault(); const s = e.shiftKey ? 10 : 2; move(slide(view(pages[cur]), i, d[0] * s, d[1] * s)); clearTimeout(kT); kT = setTimeout(() => act({}, p => { p.found = true; }), 400);
   };
 });
 
@@ -238,9 +272,9 @@ async function act(o, before, p = pages[cur]) {
   if (!p) return; before(p); acts++; $('#spin').hidden = false; if (p === pages[cur]) info();
   try { await queue(() => rework(p, o)); } catch (e) { console.error(e); toast('Chưa xử lý được trang này, anh/chị thử lại nhé.'); }
   if (!--acts) $('#spin').hidden = true;
-  if (pages.length) { strips(); info(); place(); if (p === pages[cur]) drawRes(); }
+  if (pages.length) { strips(); info(); place(); drawEd(); if (p === pages[cur]) drawRes(); }
 }
-$('#bAuto').onclick = async () => { const p = pages[cur]; await act({ det: true }, () => {}); if (!p.found) toast('Không tìm được mép giấy, anh/chị kéo 4 chấm tròn giúp nhé.'); };
+$('#bAuto').onclick = async () => { const p = pages[cur]; await act({ det: true }, () => {}); if (!p.found) toast('Không tìm được mép giấy, anh/chị kéo khung giúp nhé.'); };
 $('#bFull').onclick = () => act({}, p => { p.quad = FULL(); p.found = true; });
 $('#bRotL').onclick = () => act({}, p => { p.rot = (p.rot + 3) % 4; });
 $('#bRotR').onclick = () => act({}, p => { p.rot = (p.rot + 1) % 4; });
@@ -263,7 +297,7 @@ $('#tabs').onclick = e => { const b = e.target.closest('button'); if (b) tab(b.d
 $('#bDone').onclick = () => { tab('res'); scrollTo(0, 0); };
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape') { $$('.sheet').forEach(s => { s.hidden = true; }); if (!$('#cam').hidden) camClose(); return; }
-  if (!pages.length || e.target.closest('.h,input,.sheet,.cam') || e.altKey || e.ctrlKey || e.metaKey) return;
+  if (!pages.length || e.target.closest('.h,.s,input,.sheet,.cam') || e.altKey || e.ctrlKey || e.metaKey) return;
   const d = { ArrowRight: 1, ArrowLeft: -1 }[e.key]; if (d && pages[cur + d]) { cur += d; show(); }
 });
 $('#bUp').onclick = $('#bUp2').onclick = () => $('#fUp').click();
@@ -278,27 +312,61 @@ $$('.sheet').forEach(s => { s.onclick = e => { if (e.target === s || e.target.cl
 // ---------- live camera ----------
 const vid = $('#vid'), live = $('#live'), tip = $('#tip');
 let stream = null, camRun = 0, camN = 0, auto = store.get('auto', '1') === '1', taking = false;
-async function camOpen() {
-  const native = () => $('#fCam').click();
-  if (EMBED || !(navigator.mediaDevices && navigator.mediaDevices.getUserMedia)) return native();
-  const id = ++camRun; camN = 0; camBadge(); live.setAttribute('points', '');
-  $('#cam').hidden = false; tip.textContent = 'Đang mở camera…'; $('#camAuto').setAttribute('aria-pressed', auto); $('#camTorch').hidden = true;
-  try {
-    const s = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 3840 }, height: { ideal: 2160 } } });
-    if (id !== camRun) { s.getTracks().forEach(t => t.stop()); return; }
-    stream = s; vid.srcObject = s; await vid.play();
-  } catch (e) {
-    if (id !== camRun) return;
-    camClose();
-    toast(e && e.name === 'NotAllowedError' ? 'App chưa được phép dùng camera. Anh/chị cho phép trong cài đặt trình duyệt, hoặc dùng camera của máy.' : 'Không mở được camera trong app.', 9000, 'Dùng camera của máy', native);
-    return;
-  }
-  camFit();
-  const tr = stream.getVideoTracks()[0], cap = tr.getCapabilities ? tr.getCapabilities() : {};
+const native = () => $('#fCam').click();
+const stopCam = () => { if (stream) stream.getTracks().forEach(t => { t.onended = null; t.stop(); }); stream = null; };
+const media = v => navigator.mediaDevices.getUserMedia({ audio: false, video: v });
+const FULLRES = { width: { ideal: 2560 }, height: { ideal: 1920 } }; // 4:3, the whole sensor: 16:9 and 4K modes crop in on many phones
+// Phones list every lens as its own camera and may hand out the zoom one. Sort the back lenses with the main one first.
+const kind = l => /tele|chụp xa|zoom/i.test(l) ? 'Zoom xa' : /ultra|siêu rộng|cực rộng|góc rộng/i.test(l) ? 'Góc rộng' : /dual|triple|quad|kép|ba ống|bốn/i.test(l) ? 'Tự động' : '';
+async function backLenses() {
+  const all = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput'), named = all.filter(d => d.label);
+  let back = named.filter(d => /back|rear|environment|sau/i.test(d.label)); if (!back.length) back = named.filter(d => !/front|user|trước|facetime/i.test(d.label));
+  const rank = d => { const k = kind(d.label), m = d.label.match(/(\d+)\s*,?\s*facing/i) || d.label.match(/camera2?\s*(\d+)/i); return (k === 'Zoom xa' ? 300 : k === 'Góc rộng' ? 200 : k ? 100 : 0) + (m ? +m[1] : 0); };
+  return back.map(d => ({ id: d.deviceId, label: d.label, r: rank(d) })).sort((a, b) => a.r - b.r);
+}
+async function camStart(run, want) { // want: deviceId picked by hand
+  let list = await backLenses(); const saved = want || store.get('lens', '');
+  stopCam(); let s = null;
+  if (!list.length) { s = await media({ facingMode: { ideal: 'environment' } }); list = await backLenses(); } // labels only appear once allowed
+  if (run !== camRun) { if (s) s.getTracks().forEach(t => t.stop()); return false; }
+  const order = [...new Set([list.some(l => l.id === saved) ? saved : '', ...list.map(l => l.id)].filter(Boolean))];
+  if (order.length && s) { s.getTracks().forEach(t => t.stop()); s = null; }
+  let err = null;
+  for (const id of order.slice(0, 4)) { try { s = await media({ deviceId: { exact: id }, ...FULLRES }); break; } catch (e) { err = e; if (e.name === 'NotAllowedError') throw e; } }
+  if (!s) { try { s = await media({ facingMode: { ideal: 'environment' }, ...FULLRES }); } catch (e) { throw err || e; } }
+  if (run !== camRun) { s.getTracks().forEach(t => t.stop()); return false; }
+  stream = s; vid.srcObject = s; await vid.play(); camFit();
+  const tr = s.getVideoTracks()[0], cap = tr.getCapabilities ? tr.getCapabilities() : {}, now = (tr.getSettings && tr.getSettings().deviceId) || '';
   tr.onended = () => camClose();
+  const z = cap.zoom && cap.zoom.max > cap.zoom.min ? cap.zoom : null, zoomTo = v => tr.applyConstraints({ advanced: [{ zoom: Math.min(z.max, Math.max(z.min, v)) }] }).catch(() => {});
+  if (z) await zoomTo(1);
+  if (cap.focusMode && cap.focusMode.includes('continuous')) tr.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }).catch(() => {});
   const torch = $('#camTorch'); torch.hidden = !cap.torch; torch.setAttribute('aria-pressed', 'false');
   torch.onclick = async () => { const on = torch.getAttribute('aria-pressed') !== 'true'; try { await tr.applyConstraints({ advanced: [{ torch: on }] }); torch.setAttribute('aria-pressed', on); } catch (e) { torch.hidden = true; } };
-  watch(id);
+  // lens buttons
+  const box = $('#lens'); box.innerHTML = ''; const add = (t, on, fn) => { const b = document.createElement('button'); b.textContent = t; if (on !== null) b.setAttribute('aria-pressed', on); b.onclick = fn; box.appendChild(b); return b; };
+  if (list.length > 1) {
+    const p = document.createElement('p'); p.textContent = 'Hình bị phóng to hoặc mờ? Đổi ống kính:'; box.appendChild(p);
+    list.slice(0, 5).forEach((l, i) => add(kind(l.label) || (list.some(x => kind(x.label)) ? 'Thường' : 'Ống ' + (i + 1)), l.id === now, async () => {
+      if (taking || l.id === now) return; store.set('lens', l.id); tip.textContent = 'Đang đổi ống kính…';
+      try { await camStart(camRun, l.id); } catch (e) { camFail(e); }
+    }));
+  } else if (z) {
+    const steps = [z.min < 0.95 ? z.min : 0, 1, 2].filter(v => v && v <= z.max);
+    steps.forEach(v => add(String(+v.toFixed(1)).replace('.', ',') + '×', v === 1, e => { zoomTo(v); box.querySelectorAll('[aria-pressed]').forEach(b => b.setAttribute('aria-pressed', b === e.currentTarget)); }));
+  }
+  if (iOS || droid) add('Camera của máy', null, () => { camClose(); native(); });
+  requestAnimationFrame(camFit); return true;
+}
+function camFail(e) {
+  console.warn('camera', e); camClose();
+  toast(e && e.name === 'NotAllowedError' ? 'App chưa được phép dùng camera. Anh/chị cho phép trong cài đặt trình duyệt, hoặc dùng camera của máy.' : 'Không mở được camera trong app.', 9000, 'Dùng camera của máy', native);
+}
+async function camOpen() {
+  if (EMBED || !(navigator.mediaDevices && navigator.mediaDevices.getUserMedia)) return native();
+  const id = ++camRun; camN = 0; camBadge(); live.setAttribute('points', ''); $('#lens').innerHTML = '';
+  $('#cam').hidden = false; tip.textContent = 'Đang mở camera…'; $('#camAuto').setAttribute('aria-pressed', auto); $('#camTorch').hidden = true;
+  try { if (await camStart(id)) watch(id); } catch (e) { if (id === camRun) camFail(e); }
 }
 function camFit() { // size the frame to the video so the overlay lines up exactly
   if (!vid.videoWidth) return; const b = $('#vw').getBoundingClientRect(), s = Math.min(b.width / vid.videoWidth, b.height / vid.videoHeight), f = $('#vf').style;
@@ -306,7 +374,7 @@ function camFit() { // size the frame to the video so the overlay lines up exact
 }
 vid.onresize = camFit; addEventListener('resize', camFit);
 function camClose() {
-  camRun++; if (stream) stream.getTracks().forEach(t => { t.onended = null; t.stop(); }); stream = null; vid.srcObject = null; $('#cam').hidden = true;
+  camRun++; stopCam(); vid.srcObject = null; $('#cam').hidden = true;
   if (camN) { camN = 0; tab(pages.length && !pages[cur].found ? 'ed' : 'res'); show(); }
 }
 async function watch(id) {
@@ -317,7 +385,7 @@ async function watch(id) {
     let quad = null;
     if (vid.readyState >= 2 && !taking) {
       const c = fit(vid, 320), d = px(c); drop(c);
-      try { quad = (await run('detect', { d: d.data, w: d.width, h: d.height })).quad; } catch (e) {}
+      try { quad = (await run('detect', { d: d.data, w: d.width, h: d.height, fast: true })).quad; } catch (e) {}
       if (id !== camRun) return;
       const big = quad && quad.reduce((s, p, i) => { const n = quad[(i + 1) % 4]; return s + p[0] * n[1] - n[0] * p[1]; }, 0) / 2 > 0.15;
       if (!quad || !big) { quad = null; if (++miss >= 2) { live.setAttribute('points', ''); last = null; still = 0; armed = true; } }
@@ -437,7 +505,6 @@ function manual() { // viewer that cannot save files: show the pages so they can
 
 // ---------- installing ----------
 let bip = null; const isApp = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
-const iOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1), droid = /Android/.test(navigator.userAgent);
 if (!EMBED && !isApp && (iOS || droid)) $('#bInstall').hidden = false;
 addEventListener('beforeinstallprompt', e => { e.preventDefault(); bip = e; if (!isApp) $('#bInstall').hidden = false; });
 addEventListener('appinstalled', () => { $('#bInstall').hidden = true; toast('Đã cài app ra màn hình chính.'); });
@@ -446,7 +513,14 @@ $('#bInstall').onclick = async () => {
   $('#iosL').innerHTML = (iOS ? ['Mở trang này bằng <b>Safari</b>.', 'Bấm nút <b>Chia sẻ</b> (ô vuông có mũi tên lên).', 'Kéo xuống, chọn <b>Thêm vào MH chính</b>, rồi bấm <b>Thêm</b>.'] : ['Mở trang này bằng <b>Chrome</b>.', 'Bấm nút <b>⋮</b> ở góc trên bên phải.', 'Chọn <b>Thêm vào màn hình chính</b> hoặc <b>Cài đặt ứng dụng</b>.']).map(t => `<li>${t}</li>`).join('');
   $('#ios').hidden = false;
 };
-if (!EMBED && 'serviceWorker' in navigator && document.querySelector('link[rel=manifest]')) navigator.serviceWorker.register('sw.js').catch(e => console.warn('sw', e));
+if (!EMBED && 'serviceWorker' in navigator && document.querySelector('link[rel=manifest]')) {
+  let had = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.addEventListener('controllerchange', () => { // a new version has been downloaded
+    if (had) { if (!pages.length && $('#cam').hidden) location.reload(); else toast('App có bản mới.', 0, 'Tải lại', () => location.reload()); }
+    had = true;
+  });
+  navigator.serviceWorker.register('sw.js').then(r => { document.addEventListener('visibilitychange', () => { if (!document.hidden) r.update().catch(() => {}); }); }).catch(e => console.warn('sw', e));
+}
 if (navigator.storage && navigator.storage.persist && isApp) navigator.storage.persist().catch(() => {});
 
 // ---------- sample photo ----------
