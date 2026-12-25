@@ -1,5 +1,5 @@
-// Giữ app trong máy để mở được khi không có mạng. 38a0a7a95e đổi mỗi lần dựng lại nên bản mới tự thay bản cũ.
-const V = 'quet-38a0a7a95e';
+// Giữ app trong máy để mở được khi không có mạng. e9d5cd90f9 đổi mỗi lần dựng lại nên bản mới tự thay bản cũ.
+const V = 'quet-e9d5cd90f9';
 const CORE = ['./', 'index.html', 'app.js', 'core.js', 'worker.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'apple-touch-icon.png',
   'inter-latin-wght-normal.woff2', 'inter-vietnamese-wght-normal.woff2', 'inter-latin-ext-wght-normal.woff2', 'inter-tight-latin-700-normal.woff2', 'inter-tight-vietnamese-700-normal.woff2'];
 const LATER = ['heic-to.js'];

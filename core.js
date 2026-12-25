@@ -504,8 +504,12 @@ const Core = (() => {
     // camera noise, from paper pixels
     const hs = new Uint32Array(400); let cnt = 0; for (let y = 2; y < h - 2; y += 3) for (let x = 2; x < w - 2; x += 3) { const i = y * w + x; if (S[i] < 0.12 && S[i - 2] < 0.12 && S[i + 2] < 0.12) { hs[Math.min(399, Math.abs(S[i] - 0.5 * (S[i - 2] + S[i + 2])) * 2000 | 0)]++; cnt++; } }
     let acc = 0, nz = 0; for (; nz < 399; nz++) { acc += hs[nz]; if (acc * 2 >= cnt) break; } const sig = Math.max(0.004, nz / 2000 * 1.21);
-    // crisper strokes, or a light smoothing when the picture is grainy
-    const sharp = sig < 0.012 ? 0.9 : sig < 0.022 ? 0.6 : sig < 0.035 ? 0.2 : -0.6, rad = Math.max(1, Math.round(Math.max(w, h) / 1500)), bl = boxBlur(S, w, h, rad);
+    if (sig > 0.026) { // dim light: average the colour grain away first
+      const m = Math.min(0.8, 0.5 + (sig - 0.026) * 20); for (let q = 0; q < 3; q++) { const z = boxBlur(D[q], w, h, 1), a = D[q]; for (let i = 0; i < N; i++) a[i] += m * (z[i] - a[i]); }
+      for (let i = 0; i < N; i++) S[i] = 0.5 * (0.3 * D[0][i] + 0.59 * D[1][i] + 0.11 * D[2][i]) + 0.5 * Math.max(D[0][i], D[1][i], D[2][i]);
+    }
+    // crisper strokes
+    const sharp = sig < 0.012 ? 0.9 : sig < 0.026 ? 0.6 : 0.3, rad = Math.max(1, Math.round(Math.max(w, h) / 1500)), bl = boxBlur(S, w, h, rad);
     for (let i = 0; i < N; i++) { const e = sharp * (S[i] - bl[i]); S[i] += e; D[0][i] += e; D[1][i] += e; D[2][i] += e; }
     // broad patches (highlighter, table headers, pictures) as opposed to strokes: opening at small scale
     const sm = new Float32Array(W * H), sn = new Float32Array(W * H); for (let y = 0; y < h; y++) { const Y = (y / k | 0) * W; for (let x = 0, i = y * w; x < w; x++, i++) { const j = Y + (x / k | 0); sm[j] += S[i]; sn[j]++; } }
@@ -513,13 +517,14 @@ const Core = (() => {
     const fill = boxBlur(closing(sm, W, H, Math.max(3, Math.round(Math.max(W, H) / 110))), W, H, 1); for (let j = 0; j < fill.length; j++) fill[j] = -fill[j];
     const rf = lerp(fill, W, H, k, w), P = new Float32Array(w);
     // how dark is ink around here? 96th percentile of ink pixels per cell, spread to neighbouring cells
-    const cs = Math.max(12, Math.round(Math.max(w, h) / 36)), cw = Math.ceil(w / cs), ch = Math.ceil(h / cs), th = Math.max(0.09, 4.5 * sig), dep = new Float32Array(cw * ch), wt = new Float32Array(cw * ch), hh = new Uint32Array(64);
+    const cs = Math.max(12, Math.round(Math.max(w, h) / 36)), cw = Math.ceil(w / cs), ch = Math.ceil(h / cs), th = Math.max(0.09, 4.5 * sig), dep = new Float32Array(cw * ch), wide = [0, 0], wt = new Float32Array(cw * ch), hh = new Uint32Array(64);
     for (let cy = 0; cy < ch; cy++) for (let cx = 0; cx < cw; cx++) {
-      hh.fill(0); let n = 0, t = 0; for (let y = cy * cs; y < Math.min(h, cy * cs + cs); y++) for (let x = cx * cs; x < Math.min(w, cx * cs + cs); x++) { t++; const v = S[y * w + x]; if (v > th && bl[y * w + x] > th * 0.4 && fill[Math.min(H - 1, y / k | 0) * W + Math.min(W - 1, x / k | 0)] < v * 0.5) { n++; hh[Math.min(63, v * 64 | 0)]++; } }
+      hh.fill(0); let n = 0, t = 0; for (let y = cy * cs; y < Math.min(h, cy * cs + cs); y++) for (let x = cx * cs; x < Math.min(w, cx * cs + cs); x++) { t++; const v = S[y * w + x]; if (v > th && bl[y * w + x] > th * 0.4 && fill[Math.min(H - 1, y / k | 0) * W + Math.min(W - 1, x / k | 0)] < v * 0.5) { n++; hh[Math.min(63, v * 64 | 0)]++; wide[0] += bl[y * w + x]; wide[1] += v; } }
       if (n < t * 0.012) continue; let m = 0, b = 63; for (; b > 0; b--) { m += hh[b]; if (m >= n * 0.12) break; } const f = Math.min(1, n / t / 0.05); dep[cy * cw + cx] = (b + 0.5) / 64 * f; wt[cy * cw + cx] = f;
     }
     let sd = 0, sw = 0; for (let i = 0; i < dep.length; i++) { sd += dep[i]; sw += wt[i]; } const page = sw ? sd / sw : 0.8, bd = boxBlur(boxBlur(dep, cw, ch, 1), cw, ch, 1), bw = boxBlur(boxBlur(wt, cw, ch, 1), cw, ch, 1);
     const gain = new Float32Array(cw * ch); for (let i = 0; i < gain.length; i++) gain[i] = Math.max(1, Math.min(4.2, 0.95 / Math.max(0.12, 7 * sig, (bd[i] + 0.12 * page) / (bw[i] + 0.12)))) * push;
+    const soft = wide[1] ? wide[0] / wide[1] : 0.8, cut = Math.max(0.40, Math.min(0.52, 0.52 - (soft - 0.72) / 0.16 * 0.12)); // blurred strokes spread, thin ones break: move the black/white point
     const rg = lerp(gain, cw, ch, cs, w), G = new Float32Array(w), tau = Math.min(0.17, Math.max(0.045, 3.2 * sig)) / Math.max(0.7, Math.min(1.4, push)), tb = Math.max(0.02, 2.4 * sig);
     for (let y = 0; y < h; y++) {
       rg(y, G); rf(y, P);
@@ -528,7 +533,7 @@ const Core = (() => {
         const m0 = bl[i], calm = (s < tau ? s / tau : 1) * (m0 < tb ? Math.max(0, m0 / tb) ** 2 : 1); // grain and show-through fade out smoothly
         if (mode === 'bw') { // on a pale patch, judge ink against the patch; a dark patch stays solid
           const t = p <= 0.45 ? 1 : p >= 0.65 ? 0 : (0.65 - p) / 0.2, q = t * (s - p) / (1 - p) + (1 - t) * s;
-          const v = (1 - q * calm * G[x] - 0.41) / 0.3; out[o] = out[o + 1] = out[o + 2] = 255 * (v < 0 ? 0 : v > 1 ? 1 : v); continue;
+          const v = (1 - q * calm * G[x] - cut) / 0.3; out[o] = out[o + 1] = out[o + 2] = 255 * (v < 0 ? 0 : v > 1 ? 1 : v); continue;
         }
         const st = Math.max(0, 1 - p / s), f = (1 + (G[x] - 1) * st) * calm; // strokes are deepened, patches keep their own shade
         let a = D[0][i] * f, b = D[1][i] * f, c = D[2][i] * f; const m = Math.max(a, b, c); if (m > 0.97) { const z = 0.97 / m; a *= z; b *= z; c *= z; }

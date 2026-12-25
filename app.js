@@ -550,9 +550,10 @@ $('#bInstall').onclick = async () => {
   $('#ios').hidden = false;
 };
 if (!EMBED && 'serviceWorker' in navigator && document.querySelector('link[rel=manifest]')) {
-  let had = !!navigator.serviceWorker.controller;
+  let had = !!navigator.serviceWorker.controller, used = false; addEventListener('pointerdown', () => { used = true; }, { capture: true, once: true });
   navigator.serviceWorker.addEventListener('controllerchange', () => { // a new version has been downloaded
-    if (had) { if (!pages.length && $('#cam').hidden) location.reload(); else toast('App có bản mới.', 0, 'Tải lại', () => location.reload()); }
+    if (had) { if (!used && !pages.length) location.reload(); // never under the user's hands
+       else toast('App có bản mới.', 0, 'Tải lại', () => location.reload()); }
     had = true;
   });
   navigator.serviceWorker.register('sw.js').then(r => { document.addEventListener('visibilitychange', () => { if (!document.hidden) r.update().catch(() => {}); }); }).catch(e => console.warn('sw', e));
